@@ -72,9 +72,8 @@ const foodChip = (name: string) => screen.getByRole("button", { name: new RegExp
 const gramsInput = () => screen.getByLabelText("Grams");
 const kindButton = (name: "Meal" | "Treat" | "Put back") =>
   within(screen.getByRole("group", { name: "Entry type" })).getByRole("button", { name });
-const tapKeys = async (user: ReturnType<typeof userEvent.setup>, keys: string) => {
-  for (const k of keys) await user.click(screen.getByRole("button", { name: k }));
-};
+const typeGrams = (user: ReturnType<typeof userEvent.setup>, text: string) =>
+  user.type(gramsInput(), text);
 const lcdMeta = () => gramsInput().closest(".lcd")!.querySelector(".meta")!;
 const postCalls = () =>
   (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(([, init]) => init?.method === "POST");
@@ -218,17 +217,21 @@ describe("TodayScreen", () => {
   });
 
   describe("grams entry", () => {
-    it("builds the number from keypad taps", async () => {
+    it("opens the phone's decimal keyboard", async () => {
+      mockApi();
+      await renderLoaded();
+
+      expect(gramsInput()).toHaveAttribute("inputmode", "decimal");
+    });
+
+    it("drops a leading zero and keeps one decimal place", async () => {
       mockApi();
       const user = await renderLoaded();
 
-      await tapKeys(user, "0");
-      await tapKeys(user, "45.67");
-      // Leading zero dropped, one decimal place kept.
+      await typeGrams(user, "045.67");
       expect(gramsInput()).toHaveValue("45.6");
 
-      await user.click(screen.getByRole("button", { name: "Delete digit" }));
-      await user.click(screen.getByRole("button", { name: "Delete digit" }));
+      await typeGrams(user, "{Backspace}{Backspace}");
       expect(gramsInput()).toHaveValue("45");
     });
 
@@ -254,7 +257,7 @@ describe("TodayScreen", () => {
       mockApi();
       const user = await renderLoaded();
 
-      await tapKeys(user, "30");
+      await typeGrams(user, "30");
       // Chicken Pate is 1.2 kcal/g: 30 g = 36 kcal, 120 - 36 = 84 left.
       expect(lcdMeta()).toHaveTextContent("36 kcalleaves 84 kcal");
     });
@@ -264,7 +267,7 @@ describe("TodayScreen", () => {
       const user = await renderLoaded();
 
       await user.click(kindButton("Treat"));
-      await tapKeys(user, "5");
+      await typeGrams(user, "5");
       expect(lcdMeta()).toHaveTextContent("6 kcalleaves 114 kcal");
     });
 
@@ -273,7 +276,7 @@ describe("TodayScreen", () => {
       const user = await renderLoaded();
 
       await user.click(kindButton("Put back"));
-      await tapKeys(user, "7");
+      await typeGrams(user, "7");
       // 7 g = 8.4 kcal given back: 120 + 8.4 ≈ 128.
       expect(lcdMeta()).toHaveTextContent("8 kcalback to 128 kcal left");
     });
@@ -283,7 +286,7 @@ describe("TodayScreen", () => {
       const user = await renderLoaded();
 
       await user.click(foodChip("Kibble"));
-      await tapKeys(user, "10");
+      await typeGrams(user, "10");
       expect(lcdMeta()).toHaveTextContent("35 kcalleaves 85 kcal");
     });
 
@@ -291,7 +294,7 @@ describe("TodayScreen", () => {
       mockApi();
       const user = await renderLoaded();
 
-      await tapKeys(user, "110");
+      await typeGrams(user, "110");
       // 110 g = 132 kcal, 12 more than the 120 remaining.
       expect(lcdMeta()).toHaveTextContent("132 kcal12 kcal over budget");
     });
@@ -301,7 +304,7 @@ describe("TodayScreen", () => {
     mockApi({ postFeedingResponse: { ok: true, body: { ...baseStatus, remainingKcal: 60, feedingId: 99 } } });
     const user = await renderLoaded();
 
-    await tapKeys(user, "30");
+    await typeGrams(user, "30");
     await user.click(screen.getByRole("button", { name: "Log 30 g meal" }));
 
     expect(fetch).toHaveBeenCalledWith(
@@ -330,7 +333,7 @@ describe("TodayScreen", () => {
     const user = await renderLoaded();
 
     await user.click(foodChip("Churu"));
-    await tapKeys(user, "14");
+    await typeGrams(user, "14");
     await user.click(screen.getByRole("button", { name: "Log 14 g treat" }));
 
     expect(fetch).toHaveBeenCalledWith(
@@ -346,7 +349,7 @@ describe("TodayScreen", () => {
     const user = await renderLoaded();
 
     await user.click(kindButton("Put back"));
-    await tapKeys(user, "7");
+    await typeGrams(user, "7");
     await user.click(screen.getByRole("button", { name: "Put back 7 g" }));
 
     expect(fetch).toHaveBeenCalledWith(
@@ -364,7 +367,7 @@ describe("TodayScreen", () => {
     mockApi({ deleteFeedingResponse: { ok: true, body: { ...baseStatus, remainingKcal: 120 } } });
     const user = await renderLoaded();
 
-    await tapKeys(user, "30");
+    await typeGrams(user, "30");
     await user.click(screen.getByRole("button", { name: "Log 30 g meal" }));
     await user.click(await screen.findByRole("button", { name: "Undo" }));
 
@@ -388,7 +391,7 @@ describe("TodayScreen", () => {
     });
     const user = await renderLoaded();
 
-    await tapKeys(user, "30");
+    await typeGrams(user, "30");
     const logButton = screen.getByRole("button", { name: "Log 30 g meal" });
     await user.click(logButton);
     await user.click(logButton);
@@ -406,7 +409,7 @@ describe("TodayScreen", () => {
     mockApi({ postFeedingResponse: { ok: false, body: { error: "Not enough remaining budget" } } });
     const user = await renderLoaded();
 
-    await tapKeys(user, "500");
+    await typeGrams(user, "500");
     await user.click(screen.getByRole("button", { name: "Log 500 g meal" }));
 
     expect(await screen.findByText("Not enough remaining budget")).toBeInTheDocument();

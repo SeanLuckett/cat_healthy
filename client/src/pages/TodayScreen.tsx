@@ -17,7 +17,7 @@ const KIND_LABEL: Record<EntryKind, string> = {
 
 const formatTime = (timestamp: string): string => timestamp.slice(11, 16);
 
-// Grams as typed on the keypad or keyboard: digits with at most one decimal
+// Grams as typed: digits with at most one decimal
 // place, up to 999.9 g. Anything else is dropped rather than rejected.
 const sanitizeGrams = (raw: string): string => {
   const cleaned = raw.replace(",", ".").replace(/[^0-9.]/g, "");
@@ -26,8 +26,6 @@ const sanitizeGrams = (raw: string): string => {
   if (rest.length === 0) return intPart;
   return `${intPart || "0"}.${rest.join("").slice(0, 1)}`;
 };
-
-const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "del"] as const;
 
 const RING_R = 52;
 const RING_C = 2 * Math.PI * RING_R;
@@ -123,11 +121,6 @@ const TodayScreen = () => {
     // Picking a treat food almost always means logging a treat, and vice versa.
     if (food.category === "treat" && kind === "feeding") setKind("treat");
     if (food.category !== "treat" && kind === "treat") setKind("feeding");
-  };
-
-  const pressKey = (key: (typeof KEYS)[number]) => {
-    if (key === "del") setGrams((g) => g.slice(0, -1));
-    else setGrams((g) => sanitizeGrams(g + key));
   };
 
   const gramsNum = grams === "" ? 0 : Number(grams);
@@ -266,10 +259,8 @@ const TodayScreen = () => {
                 <input
                   id="grams"
                   aria-label="Grams"
-                  // The on-screen keypad replaces the phone keyboard, which
-                  // would otherwise cover half the screen. A desktop
-                  // keyboard still types here.
-                  inputMode="none"
+                  inputMode="decimal"
+                  enterKeyHint="done"
                   autoComplete="off"
                   placeholder="0"
                   value={grams}
@@ -301,27 +292,6 @@ const TodayScreen = () => {
                 onClick={() => setGrams(String(Math.round(g * 10) / 10))}
               >
                 {label} <b>{g.toFixed(1)} g</b>
-              </button>
-            ))}
-          </div>
-
-          <div className="keypad">
-            {KEYS.map((k) => (
-              <button
-                key={k}
-                type="button"
-                className="key"
-                aria-label={k === "del" ? "Delete digit" : k}
-                onClick={() => pressKey(k)}
-              >
-                {k === "del" ? (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M9 5h11v14H9l-6-7z" />
-                    <path d="M12.5 9.5l5 5M17.5 9.5l-5 5" />
-                  </svg>
-                ) : (
-                  k
-                )}
               </button>
             ))}
           </div>
