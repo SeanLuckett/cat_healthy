@@ -183,8 +183,16 @@ const TodayScreen = () => {
   const over = kind !== "put_back" && gramsNum > 0 && Math.round(after) < 0;
   const suggestedGrams =
     selectedFoodId != null ? status.suggestedGramsPerFood[selectedFoodId] : null;
+  // With a meal split, "rest of today" for a split food is its own part.
+  const selectedPart = status.mealSplit.find((p) => p.foodId === selectedFoodId);
+  const restKcal = selectedPart ? selectedPart.remainingKcal : remainingKcal;
   const restOfToday =
-    selectedFood && remainingKcal > 0 ? remainingKcal / selectedFood.kcal_per_gram : null;
+    selectedFood && restKcal > 0 ? restKcal / selectedFood.kcal_per_gram : null;
+  const foodById = (id: number) => foods.find((f) => f.id === id);
+  const splitServingKcal = status.mealSplit.reduce(
+    (sum, p) => sum + (p.nextServingGrams ?? 0) * (foodById(p.foodId)?.kcal_per_gram ?? 0),
+    0,
+  );
 
   const quickPicks: Array<[string, number]> = [];
   if (kind === "feeding" && suggestedGrams != null) quickPicks.push(["Next serving", suggestedGrams]);
@@ -230,10 +238,28 @@ const TodayScreen = () => {
             <div className="stat"><dt>Daily target</dt><dd>{dailyTargetKcal.toFixed(0)} kcal</dd></div>
             <div className="stat"><dt>Eaten so far</dt><dd>{eatenKcal.toFixed(0)} kcal</dd></div>
             <div className="stat"><dt>Meals left</dt><dd>{status.feedingsLeftToday}</dd></div>
-            <div className="stat">
-              <dt>Next serving</dt>
-              <dd>{suggestedGrams != null ? `${suggestedGrams.toFixed(1)} g` : "—"}</dd>
-            </div>
+            {status.mealSplit.length > 0 ? (
+              <>
+                <div className="stat">
+                  <dt>Next serving</dt>
+                  <dd>{splitServingKcal > 0 ? `${splitServingKcal.toFixed(0)} kcal` : "—"}</dd>
+                </div>
+                {status.mealSplit.map((p) => (
+                  <div className="stat part" key={p.foodId}>
+                    <dt>
+                      {foodById(p.foodId)?.name}
+                      <small> · {Math.round(p.share * 100)}%</small>
+                    </dt>
+                    <dd>{p.nextServingGrams != null ? `${p.nextServingGrams.toFixed(1)} g` : "—"}</dd>
+                  </div>
+                ))}
+              </>
+            ) : (
+              <div className="stat">
+                <dt>Next serving</dt>
+                <dd>{suggestedGrams != null ? `${suggestedGrams.toFixed(1)} g` : "—"}</dd>
+              </div>
+            )}
           </dl>
         </section>
 

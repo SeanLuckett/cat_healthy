@@ -5,6 +5,7 @@ import {
   remainingBudget,
   gramsForServing,
   feedingsLeft,
+  mealSplit,
   weightTrend,
   weightProgress,
   estimateMaintenance,
@@ -110,8 +111,8 @@ describe("dailyTarget", () => {
 
 describe("remainingBudget", () => {
   const foods: Food[] = [
-    { id: 1, name: "Wet A", kcal_per_gram: 1.0, category: "wet", notes: null, archived: false },
-    { id: 2, name: "Wet B", kcal_per_gram: 0.8, category: "wet", notes: null, archived: false },
+    { id: 1, name: "Wet A", kcal_per_gram: 1.0, category: "wet", notes: null, archived: false, meal_share: null },
+    { id: 2, name: "Wet B", kcal_per_gram: 0.8, category: "wet", notes: null, archived: false, meal_share: null },
   ];
 
   it("subtracts consumed kcal from the daily target", () => {
@@ -138,7 +139,7 @@ describe("remainingBudget", () => {
 });
 
 describe("gramsForServing", () => {
-  const food: Food = { id: 1, name: "Wet A", kcal_per_gram: 1.0, category: "wet", notes: null, archived: false };
+  const food: Food = { id: 1, name: "Wet A", kcal_per_gram: 1.0, category: "wet", notes: null, archived: false, meal_share: null };
 
   it("splits remaining kcal evenly across feedings left", () => {
     expect(gramsForServing(100, 2, food)).toBeCloseTo(50, 5);
@@ -615,5 +616,119 @@ describe("predictedTooFast", () => {
     expect(predictedTooFast(null)).toBe(false);
     expect(predictedTooFast(0.02)).toBe(false);
     expect(predictedTooFast(0.021)).toBe(true);
+  });
+});
+
+describe("mealSplit", () => {
+  const times = ["07:00", "12:00", "18:00"];
+  // 1.2 kcal/g pâté and 0.75 kcal/g diet food, 50/50; a treat; one not split.
+  const pate: Food = { id: 1, name: "Pate", kcal_per_gram: 1.2, category: "wet", notes: null, archived: false, meal_share: 0.5 };
+  const diet: Food = { id: 2, name: "Diet", kcal_per_gram: 0.75, category: "wet", notes: null, archived: false, meal_share: 0.5 };
+  const treat: Food = { id: 3, name: "Treat", kcal_per_gram: 0.5, category: "treat", notes: null, archived: false, meal_share: null };
+  const other: Food = { id: 4, name: "Other", kcal_per_gram: 1.0, category: "wet", notes: null, archived: false, meal_share: null };
+  const foods = [pate, diet, treat, other];
+
+  let nextId = 1;
+  const entry = (
+    food: Food,
+    time: string,
+    grams: number,
+    extra: Partial<FeedingEvent> = {},
+  ): FeedingEvent => ({
+    id: nextId++,
+    timestamp: `2026-01-01 ${time}:00`,
+    food_id: food.id,
+    grams,
+    is_treat: false,
+    is_put_back: false,
+    ...extra,
+  });
+  const part = (parts: ReturnType<typeof mealSplit>, food: Food) =>
+    parts.find((p) => p.foodId === food.id)!;
+
+  it("is empty when no food has a meal_share", () => {
+    const unsplit = foods.map((f) => ({ ...f, meal_share: null }));
+    expect(mealSplit(240, [], unsplit, "06:00", times)).toEqual([]);
+  });
+
+  it("splits each serving by calories, not grams", () => {
+    // 240 kcal over 3 feedings → 80 kcal a serving → 40 kcal of each
+    const parts = mealSplit(240, [], foods, "06:00", times);
+    expect(part(parts, pate).nextServingGrams).toBeCloseTo(40 / 1.2, 5);
+    expect(part(parts, diet).nextServingGrams).toBeCloseTo(40 / 0.75, 5);
+    expect(part(parts, pate).share).toBe(0.5);
+  });
+
+  it("normalises shares, so 1:1 and 0.5:0.5 are the same split", () => {
+    const ones = foods.map((f) => (f.meal_share ? { ...f, meal_share: 1 } : f));
+    expect(mealSplit(240, [], ones, "06:00", times)).toEqual(
+      mealSplit(240, [], foods, "06:00", times),
+    );
+  });
+
+  it("supports uneven splits", () => {
+    const sixty = [{ ...pate, meal_share: 0.4 }, { ...diet, meal_share: 0.6 }, treat, other];
+    const parts = mealSplit(240, [], sixty, "06:00", times);
+    expect(part(parts, pate).nextServingGrams).toBeCloseTo(32 / 1.2, 5);
+    expect(part(parts, diet).nextServingGrams).toBeCloseTo(48 / 0.75, 5);
+  });
+
+  it("keeps the second food's serving at lunch after the first is logged", () => {
+    // Breakfast was 40 kcal of each. At lunch, pâté goes in first.
+    const events = [
+      entry(pate, "07:05", 40 / 1.2),
+      entry(diet, "07:06", 40 / 0.75),
+      entry(pate, "12:05", 40 / 1.2),
+    ];
+    const parts = mealSplit(240, events, foods, "12:10", times);
+    // Diet still has lunch and dinner to go; pâté only dinner.
+    expect(part(parts, diet).nextServingGrams).toBeCloseTo(40 / 0.75, 5);
+    expect(part(parts, pate).nextServingGrams).toBeCloseTo(40 / 1.2, 5);
+    expect(part(parts, pate).remainingKcal).toBeCloseTo(40, 5);
+    expect(part(parts, diet).remainingKcal).toBeCloseTo(80, 5);
+  });
+
+  it("takes treats and non-split foods out of the meal calories first", () => {
+    // 240 − 6 (treat) − 34 (other) = 200 → 100 each over 2 feedings left
+    const events = [
+      entry(treat, "08:00", 12, { is_treat: true }),
+      entry(other, "08:30", 34),
+    ];
+    const parts = mealSplit(240, events, foods, "12:10", times);
+    expect(part(parts, pate).remainingKcal).toBeCloseTo(100, 5);
+    expect(part(parts, diet).nextServingGrams).toBeCloseTo(50 / 0.75, 5);
+  });
+
+  it("counts a split food logged as a treat as a treat", () => {
+    const events = [entry(pate, "08:00", 10, { is_treat: true })]; // 12 kcal
+    const parts = mealSplit(240, events, foods, "06:00", times);
+    expect(part(parts, pate).remainingKcal).toBeCloseTo(114, 5);
+    expect(part(parts, diet).remainingKcal).toBeCloseTo(114, 5);
+  });
+
+  it("gives put-backs back to their own food", () => {
+    const events = [
+      entry(diet, "07:05", 80),
+      entry(diet, "09:00", 20, { is_put_back: true }), // 60 g eaten = 45 kcal
+    ];
+    const parts = mealSplit(240, events, foods, "12:10", times);
+    expect(part(parts, diet).remainingKcal).toBeCloseTo(120 - 45, 5);
+    expect(part(parts, pate).remainingKcal).toBeCloseTo(120, 5);
+  });
+
+  it("caps a food's part at what's left overall", () => {
+    // Pâté overfed by 60 kcal: 180 of its 120. Overall 60 left, not diet's 120.
+    const events = [entry(pate, "07:05", 150)];
+    const parts = mealSplit(240, events, foods, "12:10", times);
+    expect(part(parts, pate).remainingKcal).toBeCloseTo(-60, 5);
+    expect(part(parts, pate).nextServingGrams).toBeNull();
+    expect(part(parts, diet).remainingKcal).toBeCloseTo(60, 5);
+  });
+
+  it("leaves archived foods out, giving their share to the rest", () => {
+    const archived = [pate, { ...diet, archived: true }, treat, other];
+    const parts = mealSplit(240, [], archived, "06:00", times);
+    expect(parts).toHaveLength(1);
+    expect(part(parts, pate).nextServingGrams).toBeCloseTo(80 / 1.2, 5);
   });
 });

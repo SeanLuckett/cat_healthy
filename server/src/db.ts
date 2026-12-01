@@ -18,7 +18,8 @@ db.exec(`
     kcal_per_gram REAL NOT NULL,
     category TEXT NOT NULL DEFAULT 'wet',
     notes TEXT,
-    archived INTEGER NOT NULL DEFAULT 0
+    archived INTEGER NOT NULL DEFAULT 0,
+    meal_share REAL -- NULL = not part of the meal split
   );
 
   CREATE TABLE IF NOT EXISTS weight_log (
@@ -63,4 +64,7 @@ const foodColumns = (
 ).map((c) => c.name);
 if (!foodColumns.includes("archived")) {
   db.exec("ALTER TABLE foods ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
+}
+if (!foodColumns.includes("meal_share")) {
+  db.exec("ALTER TABLE foods ADD COLUMN meal_share REAL");
 }

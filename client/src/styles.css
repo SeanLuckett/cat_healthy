@@ -223,6 +223,11 @@ h2 { margin: 0; font-family: var(--f-display); font-weight: 700; font-size: 18px
 .stat:last-child { border-bottom: 0; padding-bottom: 0; }
 .stat dt { color: var(--muted); font-size: 13px; }
 .stat dd { margin: 0; font-family: var(--f-num); font-size: 14px; font-weight: 500; text-align: right; }
+/* One food's part of a split serving, tucked under "Next serving". */
+.stat.part { padding-left: 12px; }
+.stat.part dt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stat.part dd { flex-shrink: 0; }
+.stat.part dt small { font-size: 12px; }
 
 .logger { grid-area: logger; display: grid; gap: 14px; }
 .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 4px; background: var(--sunken); border-radius: 12px; }

@@ -5,6 +5,7 @@ import {
   remainingBudget,
   gramsForServing,
   feedingsLeft,
+  mealSplit,
   weightProgress,
   weightTrend,
   smoothedWeight,
@@ -118,13 +119,13 @@ export const computeStatus = (): StatusResponse => {
   const remainingKcal = remainingBudget(dailyTargetKcal, todaysEvents, foods);
   const feedingsLeftToday = feedingsLeft(todaysEvents, localTimeNow());
 
+  const split = mealSplit(dailyTargetKcal, todaysEvents, foods, localTimeNow());
   const suggestedGramsPerFood: Record<number, number | null> = {};
   for (const food of foods) {
-    suggestedGramsPerFood[food.id] = gramsForServing(
-      remainingKcal,
-      feedingsLeftToday,
-      food,
-    );
+    const part = split.find((p) => p.foodId === food.id);
+    suggestedGramsPerFood[food.id] = part
+      ? part.nextServingGrams
+      : gramsForServing(remainingKcal, feedingsLeftToday, food);
   }
 
   const allWeightLogs = getAllWeightLogs();
@@ -155,6 +156,7 @@ export const computeStatus = (): StatusResponse => {
     maintenanceMarginKcal: maintenance?.margin ?? null,
     predictedLossRate: predictedRate,
     predictedTooFast: predictedTooFast(predictedRate),
+    mealSplit: split,
   };
 };
 

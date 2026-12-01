@@ -5,6 +5,10 @@ export interface Food {
   category: "wet" | "dry" | "treat";
   notes: string | null;
   archived: boolean; // hidden from the food picker; kept so past feedings still resolve
+  // Share of meal calories this food gets when meals are split between
+  // foods (e.g. 0.5 and 0.5 for 50/50). Null = not part of the split. Shares
+  // are normalised over the unarchived foods that have one.
+  meal_share: number | null;
 }
 
 export interface WeightLog {
@@ -60,6 +64,17 @@ export interface StatusResponse {
   // and whether that's over 2%/week.
   predictedLossRate: number | null;
   predictedTooFast: boolean;
+  // Each split food's part of today's meals; empty when no unarchived food
+  // has a meal_share. Split foods' suggestedGramsPerFood come from here.
+  mealSplit: MealSplitPart[];
+}
+
+// One food's part of the meal split.
+export interface MealSplitPart {
+  foodId: number;
+  share: number; // normalised fraction of meal calories, 0–1
+  remainingKcal: number; // this food's part of what's left today
+  nextServingGrams: number | null;
 }
 
 // POST /api/feedings: the updated status plus the new row's id, for undo.

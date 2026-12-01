@@ -1,4 +1,10 @@
-import type { CatProfile, Food, FeedingEvent, WeightLog } from "../../shared/types";
+import type {
+  CatProfile,
+  Food,
+  FeedingEvent,
+  MealSplitPart,
+  WeightLog,
+} from "../../shared/types";
 
 export const rer = (weightKg: number): number => {
   return 70 * Math.pow(weightKg, 0.75);
@@ -115,6 +121,57 @@ export const feedingsLeft = (
       feedingWindow(e.timestamp.slice(11, 16), feedingTimes) === currentWindow,
   );
   return feedingTimes.length - currentWindow - (servedThisWindow ? 1 : 0);
+};
+
+// Meals split between foods by calories (e.g. 50/50 Gamebird and OM). Each
+// split food gets its share of the day's meal calories — the target minus
+// treats and any non-split food — and its own feedings left, counted from
+// its own entries. That way serving the first food of a meal doesn't mark
+// the meal as served for the second: logging Gamebird at lunch moves
+// Gamebird's next serving on to dinner while OM's stays at lunch.
+// A food's part is capped at what's left overall, so overfeeding one food
+// can't push the other's suggestion past the day's target.
+export const mealSplit = (
+  dailyTargetKcal: number,
+  todaysEvents: FeedingEvent[],
+  foods: Food[],
+  now: string, // local "HH:MM"
+  feedingTimes: string[] = FEEDING_TIMES,
+): MealSplitPart[] => {
+  const splitFoods = foods.filter(
+    (f) => !f.archived && f.meal_share != null && f.meal_share > 0,
+  );
+  if (splitFoods.length === 0) return [];
+  const totalShare = splitFoods.reduce((sum, f) => sum + f.meal_share!, 0);
+
+  const kcalOf = (e: FeedingEvent) => {
+    const food = foods.find((f) => f.id === e.food_id)!;
+    return (e.is_put_back ? -1 : 1) * e.grams * food.kcal_per_gram;
+  };
+  const isSplitMeal = (e: FeedingEvent) =>
+    !e.is_treat && splitFoods.some((f) => f.id === e.food_id);
+  const outsideKcal = todaysEvents
+    .filter((e) => !isSplitMeal(e))
+    .reduce((sum, e) => sum + kcalOf(e), 0);
+  const mealKcal = dailyTargetKcal - outsideKcal;
+  const leftOverall = remainingBudget(dailyTargetKcal, todaysEvents, foods);
+
+  return splitFoods.map((food) => {
+    const own = todaysEvents.filter((e) => isSplitMeal(e) && e.food_id === food.id);
+    const share = food.meal_share! / totalShare;
+    const eaten = own.reduce((sum, e) => sum + kcalOf(e), 0);
+    const remainingKcal = Math.min(share * mealKcal - eaten, leftOverall);
+    return {
+      foodId: food.id,
+      share,
+      remainingKcal,
+      nextServingGrams: gramsForServing(
+        remainingKcal,
+        feedingsLeft(own, now, feedingTimes),
+        food,
+      ),
+    };
+  });
 };
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;

@@ -5,11 +5,11 @@ import TodayScreen from "./TodayScreen";
 import type { Food, FeedingEvent, StatusResponse } from "../../../shared/types";
 
 const foods: Food[] = [
-  { id: 1, name: "Chicken Pate", kcal_per_gram: 1.2, category: "wet", notes: null, archived: false },
-  { id: 2, name: "Kibble", kcal_per_gram: 3.5, category: "dry", notes: null, archived: false },
+  { id: 1, name: "Chicken Pate", kcal_per_gram: 1.2, category: "wet", notes: null, archived: false, meal_share: null },
+  { id: 2, name: "Kibble", kcal_per_gram: 3.5, category: "dry", notes: null, archived: false, meal_share: null },
 ];
 
-const churu: Food = { id: 3, name: "Churu", kcal_per_gram: 0.43, category: "treat", notes: null, archived: false };
+const churu: Food = { id: 3, name: "Churu", kcal_per_gram: 0.43, category: "treat", notes: null, archived: false, meal_share: null };
 
 const baseStatus: StatusResponse = {
   dailyTargetKcal: 250,
@@ -27,6 +27,7 @@ const baseStatus: StatusResponse = {
   maintenanceMarginKcal: null,
   predictedLossRate: null,
   predictedTooFast: false,
+  mealSplit: [],
 };
 
 interface MockOptions {
@@ -117,13 +118,14 @@ describe("TodayScreen", () => {
     mockApi();
     await renderLoaded();
 
-    expect(foodChip("Chicken Pate")).toHaveAttribute("aria-pressed", "true");
+    // The first food is selected in an effect after the chips render.
+    await waitFor(() => expect(foodChip("Chicken Pate")).toHaveAttribute("aria-pressed", "true"));
     expect(screen.getByRole("button", { name: "Next serving 45.5 g" })).toBeInTheDocument();
   });
 
   it("leaves archived foods out of the picker and the default selection", async () => {
     const withArchived: Food[] = [
-      { id: 4, name: "Old Treat", kcal_per_gram: 0.6, category: "treat", notes: null, archived: true },
+      { id: 4, name: "Old Treat", kcal_per_gram: 0.6, category: "treat", notes: null, archived: true, meal_share: null },
       ...foods,
     ];
     mockApi({ foods: withArchived });
@@ -212,6 +214,65 @@ describe("TodayScreen", () => {
     await renderLoaded();
 
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  describe("meal split", () => {
+    const split = {
+      suggestedGramsPerFood: { 1: 25, 2: 8.6, 3: 140 },
+      mealSplit: [
+        { foodId: 1, share: 0.5, remainingKcal: 60, nextServingGrams: 25 },
+        { foodId: 2, share: 0.5, remainingKcal: 60, nextServingGrams: 8.6 },
+      ],
+    };
+    const budget = () => screen.getByRole("region", { name: "Today's budget" });
+
+    it("lists each food's grams under the next serving's calories", async () => {
+      mockApi({ status: split });
+      await renderLoaded();
+
+      // 25 g × 1.2 + 8.6 g × 3.5 ≈ 60 kcal
+      const card = within(budget());
+      expect(card.getByText("60 kcal")).toBeInTheDocument();
+      expect(card.getByText("Chicken Pate")).toBeInTheDocument();
+      expect(card.getByText("25.0 g")).toBeInTheDocument();
+      expect(card.getByText("Kibble")).toBeInTheDocument();
+      expect(card.getByText("8.6 g")).toBeInTheDocument();
+      expect(card.getAllByText("· 50%")).toHaveLength(2);
+    });
+
+    it("fills quick picks with the selected food's part", async () => {
+      mockApi({ status: split });
+      await renderLoaded();
+
+      expect(screen.getByRole("button", { name: "Next serving 25.0 g" })).toBeInTheDocument();
+      // its own 60 kcal left, not the whole day's 120
+      expect(screen.getByRole("button", { name: "Rest of today 50.0 g" })).toBeInTheDocument();
+    });
+
+    it("shows a dash for a food with nothing left", async () => {
+      mockApi({
+        status: {
+          ...split,
+          mealSplit: [
+            { foodId: 1, share: 0.5, remainingKcal: -5, nextServingGrams: null },
+            { foodId: 2, share: 0.5, remainingKcal: 60, nextServingGrams: 8.6 },
+          ],
+        },
+      });
+      await renderLoaded();
+
+      const row = within(budget()).getByText("Chicken Pate").closest(".stat")!;
+      expect(row).toHaveTextContent("—");
+      expect(screen.queryByRole("button", { name: /Rest of today/ })).not.toBeInTheDocument();
+    });
+
+    it("shows a single next serving when there's no split", async () => {
+      mockApi();
+      await renderLoaded();
+
+      expect(within(budget()).queryByText(/· 50%/)).not.toBeInTheDocument();
+      expect(within(budget()).getByText("45.5 g")).toBeInTheDocument();
+    });
   });
 
   it("warns when today's target is below the safe calorie floor", async () => {

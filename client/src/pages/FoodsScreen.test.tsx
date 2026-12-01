@@ -5,8 +5,8 @@ import FoodsScreen from "./FoodsScreen";
 import type { Food } from "../../../shared/types";
 
 const foods: Food[] = [
-  { id: 1, name: "Old Treat", kcal_per_gram: 0.6, category: "treat", notes: null, archived: true },
-  { id: 2, name: "Chicken Pate", kcal_per_gram: 1.2, category: "wet", notes: "Good quality pate", archived: false },
+  { id: 1, name: "Old Treat", kcal_per_gram: 0.6, category: "treat", notes: null, archived: true, meal_share: null },
+  { id: 2, name: "Chicken Pate", kcal_per_gram: 1.2, category: "wet", notes: "Good quality pate", archived: false, meal_share: null },
 ];
 
 const mockApi = (patchResponse?: { ok: boolean; body: unknown }) => {

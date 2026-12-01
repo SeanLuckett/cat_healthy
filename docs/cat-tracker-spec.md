@@ -96,7 +96,8 @@ CREATE TABLE foods (
   kcal_per_gram REAL NOT NULL,
   category TEXT NOT NULL DEFAULT 'wet',  -- 'wet' | 'dry' | 'treat'
   notes TEXT,
-  archived INTEGER NOT NULL DEFAULT 0    -- hidden from the picker, kept for history
+  archived INTEGER NOT NULL DEFAULT 0,   -- hidden from the picker, kept for history
+  meal_share REAL                        -- share of meal kcal in the split; NULL = not split
 );
 
 CREATE TABLE weight_log (
@@ -136,6 +137,18 @@ Foods are added and edited directly via `sqlite3 cat.db`; the Foods screen
 only lists them and archives/unarchives (see UI screens). Archiving rather
 than deleting keeps past feedings' names and calories intact.
 `cat_profile` has no UI at all — `sqlite3` only.
+
+**Meal split.** Meals can be split between foods by calories — e.g. Mac's
+Gamebird and Purina OM at 0.5 each — by setting `meal_share` on those foods
+via `sqlite3` (shares are normalised over unarchived foods that have one, so
+0.6/0.4 or 3/2 both work). `mealSplit()` in `calorie.ts` gives each split
+food its share of the day's *meal* calories (the target minus treats and
+any non-split food), less what's been logged of that food today, capped at
+what's left overall. Each food counts its own feedings left from its own
+entries, so logging one food at lunch doesn't move the other's suggestion
+on to dinner. Because the split is per day, an uneven meal is evened out
+over the rest of the day. Split foods' `suggestedGramsPerFood` come from
+here; foods outside the split keep the single-food calculation.
 
 `FEEDING_TIMES` (in `calorie.ts`, default `["07:00", "12:00", "18:00"]`) is a
 server-side TypeScript constant, not a database value and not
@@ -440,7 +453,7 @@ phones without double-feeding him.
 | ------ | ------------------------------- | ------------------------------------------------------------------------------ |
 | GET    | `/api/foods`                    | List all foods, archived included                                              |
 | PATCH  | `/api/foods/:id`                | Set `archived` (`{ "archived": true }`); returns the updated food list         |
-| GET    | `/api/status`                   | Today's target, `safeFloorKcal`, `belowSafeFloor`, remaining budget, feedings left, suggested grams per food, `weeklyLossRate`, `weeklyLossRateMargin`, `progressFlag`, `smoothedWeightKg`, `currentWeightKg`, `maintenanceKcal`, `maintenanceMarginKcal`, `predictedLossRate`, `predictedTooFast` |
+| GET    | `/api/status`                   | Today's target, `safeFloorKcal`, `belowSafeFloor`, remaining budget, feedings left, suggested grams per food, `weeklyLossRate`, `weeklyLossRateMargin`, `progressFlag`, `smoothedWeightKg`, `currentWeightKg`, `maintenanceKcal`, `maintenanceMarginKcal`, `predictedLossRate`, `predictedTooFast`, `mealSplit` (per split food: `share`, `remainingKcal`, `nextServingGrams`) |
 | POST   | `/api/feedings`                 | Log a feeding event (food, treat or put-back); returns updated `/api/status` plus the new row's `feedingId` (for Undo) |
 | GET    | `/api/feedings?date=YYYY-MM-DD` | List feeding events for a date (defaults to today)                             |
 | DELETE | `/api/feedings/:id`             | Delete a feeding event (Undo, or a mis-logged entry); returns updated `/api/status` |
@@ -470,12 +483,14 @@ shortcut lands on the same screen; Today is the default.
   and errors.
 - Budget card: a ring showing today's budget used, with the entry being
   typed previewed on it, plus daily target, eaten so far, meals left and
-  next serving.
+  next serving. With a meal split, "Next serving" shows the serving's kcal
+  with a row per split food beneath it (name, share, grams).
 - Logger: an entry-type toggle (Meal / Treat / Put back), a chip per
   unarchived food, and a grams input. Quick picks fill the input: "Next
-  serving" (remaining budget split across feedings left; meals only) and
-  "Rest of today" (the whole remaining budget in that food; not for
-  put-backs). Picking a treat-category food switches to Treat, and vice
+  serving" (remaining budget split across feedings left — the food's own
+  part when it's in the meal split; meals only) and "Rest of today" (the
+  whole remaining budget in that food, or its part of it when split; not
+  for put-backs). Picking a treat-category food switches to Treat, and vice
   versa. Top-ups are just more entries.
   - Meal posts to `/api/feedings`; Treat posts with `is_treat: true`;
     Put back posts with `is_put_back: true`, which gives those kcal back to
