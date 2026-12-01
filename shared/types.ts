@@ -37,6 +37,9 @@ export type ProgressFlag = "too_fast" | "stalled" | "reversing" | null;
 
 export interface StatusResponse {
   dailyTargetKcal: number;
+  // Minimum intake: 0.7 × RER at target weight (placeholder factor until the
+  // vet confirms one).
+  safeFloorKcal: number;
   belowSafeFloor: boolean;
   remainingKcal: number;
   feedingsLeftToday: number;
@@ -48,6 +51,15 @@ export interface StatusResponse {
   progressFlag: ProgressFlag;
   smoothedWeightKg: number | null;
   currentWeightKg: number | null;
+  // Estimated daily kcal at which his weight would hold, from logged intake
+  // plus the 28-day trend, with ± from the trend's 90% interval. Null until
+  // there's a trend and feedings are logged on most days of its window.
+  maintenanceKcal: number | null;
+  maintenanceMarginKcal: number | null;
+  // Weekly loss rate (fraction of body weight) to expect at dailyTargetKcal,
+  // and whether that's over 2%/week.
+  predictedLossRate: number | null;
+  predictedTooFast: boolean;
 }
 
 // POST /api/feedings: the updated status plus the new row's id, for undo.

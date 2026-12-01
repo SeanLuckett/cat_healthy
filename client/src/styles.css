@@ -283,6 +283,7 @@ h2 { margin: 0; font-family: var(--f-display); font-weight: 700; font-size: 18px
 .trend-chip.warn .dot { background: var(--warn); }
 .trend-chip.bad .dot { background: var(--bad); }
 .trend-note { color: var(--muted); font-size: 12.5px; margin-top: 6px; max-width: 46ch; }
+.hero .maintenance { margin-top: 0; max-width: none; }
 
 .journey { position: relative; padding: 30px 0 34px; }
 .journey .track { position: relative; height: 8px; border-radius: 4px; background: var(--sunken); }

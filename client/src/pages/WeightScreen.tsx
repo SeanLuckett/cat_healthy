@@ -3,6 +3,7 @@ import type {
   CatProfile,
   ProgressFlag,
   SmoothedWeightPoint,
+  StatusResponse,
   WeightLog,
 } from "../../../shared/types";
 import {
@@ -15,6 +16,35 @@ import {
   todayIso,
   useToast,
 } from "../ui";
+
+// From /api/status: Mac's estimated maintenance and what today's target
+// should do from there.
+interface Energy {
+  dailyTargetKcal: number;
+  maintenanceKcal: number | null;
+  maintenanceMarginKcal: number | null;
+  predictedLossRate: number | null;
+}
+
+// "Maintenance ≈ 265 kcal/day (±13) · at 224 kcal expect losing 0.5%/week".
+// Nothing until there's enough logged intake and weigh-ins for an estimate.
+const MaintenanceNote = ({ energy }: { energy: Energy }) => {
+  const { dailyTargetKcal, maintenanceKcal, maintenanceMarginKcal, predictedLossRate } = energy;
+  if (maintenanceKcal == null) return null;
+  const margin =
+    maintenanceMarginKcal != null ? ` (±${maintenanceMarginKcal.toFixed(0)})` : "";
+  const expect =
+    predictedLossRate == null
+      ? ""
+      : ` · at ${dailyTargetKcal.toFixed(0)} kcal expect ${
+          predictedLossRate >= 0 ? "losing" : "gaining"
+        } ${formatRate(Math.abs(predictedLossRate))}`;
+  return (
+    <p className="trend-note maintenance">
+      {`Maintenance ≈ ${maintenanceKcal.toFixed(0)} kcal/day${margin}${expect}`}
+    </p>
+  );
+};
 
 interface Progress {
   weeklyLossRate: number | null;
@@ -176,6 +206,7 @@ const WeightScreen = () => {
     progressFlag: null,
     smoothedWeightKg: null,
   });
+  const [energy, setEnergy] = useState<Energy | null>(null);
   const [date, setDate] = useState(todayIso());
   const [weightKg, setWeightKg] = useState("");
   const [notes, setNotes] = useState("");
@@ -192,16 +223,35 @@ const WeightScreen = () => {
     if (smoothedRes.ok) setSmoothed(await smoothedRes.json());
   };
 
-  const refetchStatus = async () => {
+  const fetchStatus = async (): Promise<StatusResponse | null> => {
     const res = await fetch("/api/status");
-    if (!res.ok) return;
-    const body = await res.json();
+    return res.ok ? res.json() : null;
+  };
+
+  const energyFrom = (body: StatusResponse): Energy => ({
+    dailyTargetKcal: body.dailyTargetKcal,
+    maintenanceKcal: body.maintenanceKcal ?? null,
+    maintenanceMarginKcal: body.maintenanceMarginKcal ?? null,
+    predictedLossRate: body.predictedLossRate ?? null,
+  });
+
+  const refetchStatus = async () => {
+    const body = await fetchStatus();
+    if (!body) return;
     setProgress({
       weeklyLossRate: body.weeklyLossRate,
       weeklyLossRateMargin: body.weeklyLossRateMargin,
       progressFlag: body.progressFlag,
       smoothedWeightKg: body.smoothedWeightKg,
     });
+    setEnergy(energyFrom(body));
+  };
+
+  // After a weigh-in the POST already returned the new progress; only the
+  // maintenance estimate, which lives in status, still needs refreshing.
+  const refetchEnergy = async () => {
+    const body = await fetchStatus();
+    if (body) setEnergy(energyFrom(body));
   };
 
   const fetchProfile = async () => {
@@ -239,7 +289,7 @@ const WeightScreen = () => {
     setWeightKg("");
     setNotes("");
     showToast(`Saved ${kgNum} kg for ${formatDate(date)}`);
-    await refetchLogs();
+    await Promise.all([refetchLogs(), refetchEnergy()]);
   };
 
   const latest = logs?.[0];
@@ -281,6 +331,7 @@ const WeightScreen = () => {
           {showJourney && (
             <Journey startKg={earliest!.weight_kg} targetKg={targetKg!} currentKg={avg!} />
           )}
+          {energy && <MaintenanceNote energy={energy} />}
         </section>
 
         <section className="card chart-card" aria-label="Weight chart">

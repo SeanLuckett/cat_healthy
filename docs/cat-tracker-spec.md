@@ -154,12 +154,13 @@ function rer(weightKg: number): number {
 
 const WEIGHT_LOSS_TARGET_FACTOR = 0.8; // applied directly to RER at target weight,
 // not stacked on life_stage_factor — see below
-const SAFE_FLOOR_FACTOR = 0.7; // never target below 70% of RER at *current* weight;
-// going lower risks hepatic lipidosis in cats
+const SAFE_FLOOR_FACTOR = 0.7; // minimum intake as a fraction of RER at *target*
+// weight — placeholder until the vet confirms a factor; see "Safety checks"
 
 interface DailyTargetResult {
   kcal: number;
-  belowSafeFloor: boolean; // true if kcal is below SAFE_FLOOR_FACTOR * rer(currentWeightKg)
+  safeFloorKcal: number; // SAFE_FLOOR_FACTOR * rer(target weight, else current)
+  belowSafeFloor: boolean; // kcal < safeFloorKcal
 }
 
 function dailyTarget(
@@ -197,8 +198,9 @@ function dailyTarget(
     kcal = rer(currentWeightKg) * profile.life_stage_factor;
   }
 
-  const belowSafeFloor = kcal < SAFE_FLOOR_FACTOR * rer(currentWeightKg);
-  return { kcal, belowSafeFloor };
+  const safeFloorKcal =
+    SAFE_FLOOR_FACTOR * rer(profile.target_weight_kg ?? currentWeightKg);
+  return { kcal, safeFloorKcal, belowSafeFloor: kcal < safeFloorKcal };
 }
 
 function remainingBudget(
@@ -328,6 +330,60 @@ After a change to the calorie target, the 28-day trend takes about two
 weeks before it is mostly weigh-ins from the new diet; until then a
 "stalled" flag mostly describes the old one.
 
+## Safety checks on the calorie target
+
+Too little food risks hepatic lipidosis in cats, mainly two ways, and the app
+checks each separately:
+
+1. **Eating too little in absolute terms** (protein and nutrient
+   shortfalls). Weight data can't answer this, so it's a clinical rule:
+   `belowSafeFloor` when the target is under `safeFloorKcal`, 0.7 × RER at
+   **target** weight (current weight if no target is set). It's anchored to
+   target weight for the same reason the weight-loss formula is — RER at an
+   overweight cat's current weight overstates his need. (It used to be
+   current weight, which put the vet's own 226 kcal prescription for Mac
+   below the floor every day.) The 0.7 factor is a placeholder to confirm
+   with the vet. The formula's own weight-loss target (0.8 × RER at target)
+   is always above it, so in practice this catches a low
+   `manual_override_kcal`.
+
+2. **Losing weight too fast.** This one comes from Mac's own data. The
+   `too_fast` progress flag measures it after the fact; before the fact,
+   the app estimates his maintenance energy and predicts the loss rate at
+   today's target:
+
+```ts
+const KCAL_PER_KG_LOST = 7000; // mostly adipose tissue; estimates ~5,000–8,000
+const MIN_INTAKE_COVERAGE = 0.75; // share of the window's days with feedings logged
+
+// Energy balance over the 28-day trend window: average logged intake (days
+// with nothing logged are left out, not counted as zero) plus the energy of
+// the weight lost. Intake runs from the window's first weigh-in day to the
+// day before its last, since a weigh-in reflects food up to the day before.
+// Null without a trend or with too few days logged. `margin` carries the
+// trend's 90% interval only.
+function estimateMaintenance(
+  trend: WeightTrend | null,
+  intake: DailyIntake[],
+): { kcal: number; margin: number; intakeKcal: number } | null;
+
+// Weekly fraction of body weight to expect at `targetKcal`.
+function predictedLossRate(maintenance, targetKcal: number, weightKg: number): number {
+  return ((maintenance.kcal - targetKcal) / KCAL_PER_KG_LOST) * 7 / weightKg;
+}
+
+// Same 2%/week line as too_fast; uses the central estimate.
+const predictedTooFast = (rate: number | null) => rate != null && rate > 0.02;
+```
+
+On Mac's November data this gives maintenance ≈ 266 ± 13 kcal/day and
+~0.5%/week at 224 kcal. Caveats: the estimate is only as good as the
+feeding log (missed entries make maintenance look lower), assumes a steady
+intake (for about two weeks after a calorie change it still mostly
+describes the old diet), and inherits any error in food labels' kcal
+figures. Like the progress flag, neither check changes `dailyTarget()` —
+they warn, and a human decides.
+
 ## Weigh-ins and the calorie target
 
 Weigh-ins do **not** automatically recompute `dailyTarget()`. The formula is
@@ -384,7 +440,7 @@ phones without double-feeding him.
 | ------ | ------------------------------- | ------------------------------------------------------------------------------ |
 | GET    | `/api/foods`                    | List all foods, archived included                                              |
 | PATCH  | `/api/foods/:id`                | Set `archived` (`{ "archived": true }`); returns the updated food list         |
-| GET    | `/api/status`                   | Today's target, `belowSafeFloor`, remaining budget, feedings left, suggested grams per food, `weeklyLossRate`, `weeklyLossRateMargin`, `progressFlag`, `smoothedWeightKg`, `currentWeightKg` |
+| GET    | `/api/status`                   | Today's target, `safeFloorKcal`, `belowSafeFloor`, remaining budget, feedings left, suggested grams per food, `weeklyLossRate`, `weeklyLossRateMargin`, `progressFlag`, `smoothedWeightKg`, `currentWeightKg`, `maintenanceKcal`, `maintenanceMarginKcal`, `predictedLossRate`, `predictedTooFast` |
 | POST   | `/api/feedings`                 | Log a feeding event (food, treat or put-back); returns updated `/api/status` plus the new row's `feedingId` (for Undo) |
 | GET    | `/api/feedings?date=YYYY-MM-DD` | List feeding events for a date (defaults to today)                             |
 | DELETE | `/api/feedings/:id`             | Delete a feeding event (Undo, or a mis-logged entry); returns updated `/api/status` |
@@ -409,7 +465,9 @@ shortcut lands on the same screen; Today is the default.
 **Today screen**:
 
 - Banners: `progressFlag` (with the current rate), "Below safe calorie
-  floor" when `belowSafeFloor`, and errors.
+  floor" (with `safeFloorKcal`) when `belowSafeFloor`, "Target may be too
+  low" (predicted rate and estimated maintenance) when `predictedTooFast`,
+  and errors.
 - Budget card: a ring showing today's budget used, with the entry being
   typed previewed on it, plus daily target, eaten so far, meals left and
   next serving.
@@ -431,8 +489,11 @@ shortcut lands on the same screen; Today is the default.
 
 - Progress card: smoothed weight (EWMA) in kg and lb with the last
   weigh-in, the trend chip (the `progressFlag` title and rate when flagged,
-  otherwise "losing/gaining x%/week (±y)", or a warm-up note), and a
-  start → target bar showing how far along he is.
+  otherwise "losing/gaining x%/week (±y)", or a warm-up note), a
+  start → target bar showing how far along he is, and once there's an
+  estimate, "Maintenance ≈ N kcal/day (±m) · at T kcal expect losing
+  x%/week". The estimate comes from `/api/status` and is re-read after each
+  weigh-in.
 - Chart of the last 8 weeks: raw weigh-ins as points, the smoothed curve
   (`/api/weight/smoothed`) as a line.
 - Add weigh-in form: kg input (shows lb and the difference from the

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import WeightScreen from "./WeightScreen";
-import type { ProgressFlag, WeightLog } from "../../../shared/types";
+import type { ProgressFlag, StatusResponse, WeightLog } from "../../../shared/types";
 
 // /api/weight returns newest first.
 const logs: WeightLog[] = [
@@ -17,6 +17,7 @@ interface MockOptions {
   weeklyLossRateMargin?: number | null;
   smoothedWeightKg?: number | null;
   targetWeightKg?: number | null;
+  energy?: Partial<StatusResponse>;
   postWeightResponse?: { ok: boolean; body: unknown };
 }
 
@@ -27,6 +28,7 @@ const mockApi = ({
   weeklyLossRateMargin = null,
   smoothedWeightKg = null,
   targetWeightKg = null,
+  energy = {},
   postWeightResponse,
 }: MockOptions = {}) => {
   const reply = (ok: boolean, body: unknown) =>
@@ -41,7 +43,16 @@ const mockApi = ({
       }
       if (url === "/api/weight") return reply(true, logsOverride);
       if (url === "/api/weight/smoothed") return reply(true, []);
-      if (url === "/api/status") return reply(true, progress);
+      if (url === "/api/status") {
+        return reply(true, {
+          dailyTargetKcal: 224,
+          maintenanceKcal: null,
+          maintenanceMarginKcal: null,
+          predictedLossRate: null,
+          ...progress,
+          ...energy,
+        });
+      }
       if (url === "/api/profile") {
         return reply(true, { id: 1, target_weight_kg: targetWeightKg, life_stage_factor: 1.2, goal: "weight_loss", manual_override_kcal: null });
       }
@@ -159,6 +170,36 @@ describe("WeightScreen", () => {
     expect(screen.queryByText(/% there/)).not.toBeInTheDocument();
   });
 
+  it("shows the maintenance estimate and what today's target should do", async () => {
+    mockApi({
+      energy: { maintenanceKcal: 265.4, maintenanceMarginKcal: 13.2, predictedLossRate: 0.0052 },
+    });
+    render(<WeightScreen />);
+
+    expect(
+      await within(hero()).findByText(
+        "Maintenance ≈ 265 kcal/day (±13) · at 224 kcal expect losing 0.5%/week",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says gaining when today's target is above maintenance", async () => {
+    mockApi({
+      energy: { maintenanceKcal: 210, maintenanceMarginKcal: 10, predictedLossRate: -0.0025 },
+    });
+    render(<WeightScreen />);
+
+    expect(await within(hero()).findByText(/expect gaining 0\.3%\/week/)).toBeInTheDocument();
+  });
+
+  it("leaves out the maintenance estimate until there is one", async () => {
+    mockApi({ smoothedWeightKg: 7.98 });
+    render(<WeightScreen />);
+
+    await waitFor(() => expect(within(hero()).getByText("7.98")).toBeInTheDocument());
+    expect(within(hero()).queryByText(/Maintenance/)).not.toBeInTheDocument();
+  });
+
   it("previews the weight in lb before saving", async () => {
     mockApi({ smoothedWeightKg: 5.1 });
     render(<WeightScreen />);
@@ -197,6 +238,13 @@ describe("WeightScreen", () => {
       ([url, init]) => url === "/api/weight" && !init,
     );
     expect(getCalls).toHaveLength(2);
+    // Status is re-read for the maintenance estimate, but the flag the POST
+    // returned (asserted above) isn't overwritten by it.
+    const statusCalls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(
+      ([url]) => url === "/api/status",
+    );
+    expect(statusCalls).toHaveLength(2);
+    expect(screen.getByRole("alert")).toHaveTextContent("Losing too fast");
   });
 
   it("keeps Save disabled until a weight is entered", async () => {

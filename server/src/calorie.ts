@@ -6,12 +6,20 @@ export const rer = (weightKg: number): number => {
 
 const WEIGHT_LOSS_TARGET_FACTOR = 0.8; // applied directly to RER at target weight,
 // not stacked on life_stage_factor — see below
-const SAFE_FLOOR_FACTOR = 0.7; // never target below 70% of RER at *current* weight;
-// going lower risks hepatic lipidosis in cats
+// Absolute minimum intake, as a fraction of RER at *target* weight: eating
+// too little risks hepatic lipidosis and protein/nutrient shortfalls in cats.
+// Anchored to target weight for the same reason the weight-loss target is —
+// an overweight cat's RER at current weight overstates his need (it used to
+// be current weight, which put the vet's own 226 kcal prescription for Mac
+// below the floor). 0.7 is a placeholder until the vet confirms a factor.
+// The other half of the safety check — is this target likely to make him
+// lose too fast? — comes from his own data: see estimateMaintenance().
+const SAFE_FLOOR_FACTOR = 0.7;
 
 export interface DailyTargetResult {
   kcal: number;
-  belowSafeFloor: boolean; // true if kcal is below SAFE_FLOOR_FACTOR * rer(currentWeightKg)
+  safeFloorKcal: number; // SAFE_FLOOR_FACTOR * rer(target weight, else current)
+  belowSafeFloor: boolean; // kcal < safeFloorKcal
 }
 
 export const dailyTarget = (
@@ -49,8 +57,9 @@ export const dailyTarget = (
     kcal = rer(currentWeightKg) * profile.life_stage_factor;
   }
 
-  const belowSafeFloor = kcal < SAFE_FLOOR_FACTOR * rer(currentWeightKg);
-  return { kcal, belowSafeFloor };
+  const safeFloorKcal =
+    SAFE_FLOOR_FACTOR * rer(profile.target_weight_kg ?? currentWeightKg);
+  return { kcal, safeFloorKcal, belowSafeFloor: kcal < safeFloorKcal };
 };
 
 export const remainingBudget = (
@@ -209,6 +218,11 @@ export interface WeightTrend {
   // flag only asks about one side ("is it below 0.5%?"), so each end of the
   // range is a 95% one-sided bound.
   margin: number;
+  // The window's average weight (what `rate` is a fraction of), and its first
+  // and last weigh-in dates.
+  meanKg: number;
+  fromDate: string;
+  toDate: string;
 }
 
 // Weekly loss rate with a 90% confidence interval, from a linear regression
@@ -249,10 +263,15 @@ export const weightTrend = (
   return {
     rate: (-slope * 7) / meanY,
     margin: (tCritical90(n - 2) * slopeSe * 7) / meanY,
+    meanKg: meanY,
+    fromDate: inWindow[0].date,
+    toDate: latest,
   };
 };
 
 export type ProgressFlag = "too_fast" | "stalled" | "reversing" | null;
+
+const TOO_FAST_RATE = 0.02; // fraction of body weight per week
 
 // Only raise a flag when the whole interval is past the threshold — i.e.
 // 95% confident on that side — if
@@ -264,7 +283,7 @@ export const progressFlag = (
   if (trend == null || goal !== "weight_loss") return null;
   const low = trend.rate - trend.margin;
   const high = trend.rate + trend.margin;
-  if (low > 0.02) return "too_fast"; // losing >2%/week
+  if (low > TOO_FAST_RATE) return "too_fast"; // losing >2%/week
   if (high < 0) return "reversing"; // gaining
   if (high < 0.005) return "stalled"; // <0.5%/week — barely moving
   return null;
@@ -296,3 +315,72 @@ export const weightProgress = (
   if (shortFlag) return { trend: short, flag: shortFlag };
   return { trend: long, flag: null };
 };
+
+// Energy in a kg of body weight lost. Loss in an overweight cat is mostly
+// adipose tissue (~85% fat at ~9.4 kcal/g) with some lean; estimates run
+// ~5,000–8,000 kcal/kg. The maintenance estimate below moves ~4 kcal/day per
+// 1,000 kcal/kg here at Mac's loss rate, so the exact figure matters little.
+const KCAL_PER_KG_LOST = 7000;
+// Share of the trend window's days that need feedings logged before the
+// average intake is trusted. Unlogged days are left out, not counted as zero.
+const MIN_INTAKE_COVERAGE = 0.75;
+
+export interface DailyIntake {
+  date: string; // YYYY-MM-DD
+  kcal: number; // eaten that day: feedings + treats − put-backs
+}
+
+export interface MaintenanceEstimate {
+  // Daily kcal at which his weight would hold steady.
+  kcal: number;
+  // ± from the trend's 90% interval only — not counting label error or the
+  // KCAL_PER_KG_LOST assumption.
+  margin: number;
+  // Average logged intake behind the estimate.
+  intakeKcal: number;
+}
+
+// Energy balance from Mac's own data: what he ate over the trend window,
+// plus the energy of the weight he lost in it. A weigh-in reflects food up
+// to the day before, so intake runs from the window's first weigh-in day to
+// the day before its last. Right after a calorie change this still mostly
+// describes the old diet — the estimate assumes his intake was steady.
+export const estimateMaintenance = (
+  trend: WeightTrend | null,
+  intake: DailyIntake[],
+): MaintenanceEstimate | null => {
+  if (trend == null) return null;
+  const windowDays = daysBetweenDates(trend.fromDate, trend.toDate);
+  const logged = intake.filter(
+    (d) => d.date >= trend.fromDate && d.date < trend.toDate,
+  );
+  if (logged.length === 0 || logged.length < windowDays * MIN_INTAKE_COVERAGE) {
+    return null;
+  }
+  const intakeKcal = logged.reduce((sum, d) => sum + d.kcal, 0) / logged.length;
+  const kcalPerDay = (fraction: number) =>
+    ((fraction * trend.meanKg) / 7) * KCAL_PER_KG_LOST;
+  return {
+    kcal: intakeKcal + kcalPerDay(trend.rate),
+    margin: kcalPerDay(trend.margin),
+    intakeKcal,
+  };
+};
+
+// Weekly loss rate (fraction of body weight) to expect if he eats
+// `targetKcal` a day and his maintenance holds where it was estimated.
+export const predictedLossRate = (
+  maintenance: MaintenanceEstimate,
+  targetKcal: number,
+  weightKg: number,
+): number => {
+  const kgPerDay = (maintenance.kcal - targetKcal) / KCAL_PER_KG_LOST;
+  return (kgPerDay * 7) / weightKg;
+};
+
+// The prediction behind the "target may be too low" warning: the same 2%/week
+// line as the too_fast flag, applied before the weight comes off rather than
+// after. Uses the central estimate — at Mac's numbers the margin is ~±0.2%/week,
+// small next to the gap between a sensible target and 2%.
+export const predictedTooFast = (rate: number | null): boolean =>
+  rate != null && rate > TOO_FAST_RATE;

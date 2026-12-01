@@ -5,7 +5,7 @@ import type {
   Food,
   StatusResponse,
 } from "../../../shared/types";
-import { Banner, PageHeader, ProgressBanner, formatDate, todayIso, useToast } from "../ui";
+import { Banner, PageHeader, ProgressBanner, formatDate, formatRate, todayIso, useToast } from "../ui";
 
 type EntryKind = "feeding" | "treat" | "put_back";
 
@@ -201,10 +201,20 @@ const TodayScreen = () => {
         <ProgressBanner flag={status.progressFlag} rate={status.weeklyLossRate} />
         {status.belowSafeFloor && (
           <Banner tone="bad" title="Below safe calorie floor">
-            Today's target is below 70% of RER at current weight. Check with the
-            vet before feeding less than this.
+            Today's target is under the {status.safeFloorKcal.toFixed(0)} kcal floor
+            (70% of RER at his target weight). Check with the vet before feeding
+            less than this.
           </Banner>
         )}
+        {status.predictedTooFast &&
+          status.predictedLossRate != null &&
+          status.maintenanceKcal != null && (
+            <Banner tone="bad" title="Target may be too low">
+              At {status.dailyTargetKcal.toFixed(0)} kcal he'd likely lose about{" "}
+              {formatRate(status.predictedLossRate)} (his estimated maintenance is{" "}
+              {status.maintenanceKcal.toFixed(0)} kcal). Check with the vet.
+            </Banner>
+          )}
         {error && <Banner tone="bad" title="Error">{error}</Banner>}
       </div>
 

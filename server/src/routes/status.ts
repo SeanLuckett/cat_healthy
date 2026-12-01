@@ -6,7 +6,12 @@ import {
   gramsForServing,
   feedingsLeft,
   weightProgress,
+  weightTrend,
   smoothedWeight,
+  estimateMaintenance,
+  predictedLossRate,
+  predictedTooFast,
+  type DailyIntake,
 } from "../calorie.js";
 import type {
   CatProfile,
@@ -66,6 +71,21 @@ export const getTodaysFeedingEvents = (): FeedingEvent[] => {
   }));
 };
 
+// kcal eaten per day from `fromDate` on: feedings and treats, minus
+// put-backs. Days with nothing logged are absent, not zero.
+export const getDailyIntake = (fromDate: string): DailyIntake[] => {
+  return db
+    .prepare(
+      `SELECT date(f.timestamp) AS date,
+              SUM(CASE WHEN f.is_put_back THEN -f.grams ELSE f.grams END * o.kcal_per_gram) AS kcal
+         FROM feeding_events f JOIN foods o ON o.id = f.food_id
+        WHERE date(f.timestamp) >= ?
+        GROUP BY date(f.timestamp)
+        ORDER BY date(f.timestamp)`,
+    )
+    .all(fromDate) as DailyIntake[];
+};
+
 // Local "HH:MM", matching the datetime('now', 'localtime') timestamps
 // feeding_events are written with.
 const localTimeNow = (): string => {
@@ -89,7 +109,7 @@ export const computeStatus = (): StatusResponse => {
     );
   }
 
-  const { kcal: dailyTargetKcal, belowSafeFloor } = dailyTarget(
+  const { kcal: dailyTargetKcal, safeFloorKcal, belowSafeFloor } = dailyTarget(
     currentWeightKg,
     profile,
   );
@@ -109,9 +129,19 @@ export const computeStatus = (): StatusResponse => {
 
   const allWeightLogs = getAllWeightLogs();
   const { trend, flag } = weightProgress(allWeightLogs, profile.goal);
+  // Maintenance always comes from the long (28-day) trend, whichever trend
+  // the flag used.
+  const longTrend = weightTrend(allWeightLogs);
+  const maintenance = longTrend
+    ? estimateMaintenance(longTrend, getDailyIntake(longTrend.fromDate))
+    : null;
+  const predictedRate = maintenance
+    ? predictedLossRate(maintenance, dailyTargetKcal, currentWeightKg)
+    : null;
 
   return {
     dailyTargetKcal,
+    safeFloorKcal,
     belowSafeFloor,
     remainingKcal,
     feedingsLeftToday,
@@ -121,6 +151,10 @@ export const computeStatus = (): StatusResponse => {
     progressFlag: flag,
     smoothedWeightKg: smoothedWeight(allWeightLogs),
     currentWeightKg,
+    maintenanceKcal: maintenance?.kcal ?? null,
+    maintenanceMarginKcal: maintenance?.margin ?? null,
+    predictedLossRate: predictedRate,
+    predictedTooFast: predictedTooFast(predictedRate),
   };
 };
 

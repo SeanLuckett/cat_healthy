@@ -7,11 +7,15 @@ import {
   feedingsLeft,
   weightTrend,
   weightProgress,
+  estimateMaintenance,
+  predictedLossRate,
+  predictedTooFast,
   weightEwma,
   smoothedWeight,
   progressFlag,
 } from "./calorie.js";
 import type { CatProfile, Food, FeedingEvent, WeightLog } from "../../shared/types";
+import type { DailyIntake } from "./calorie.js";
 
 const makeProfile = (overrides: Partial<CatProfile> = {}): CatProfile => ({
   id: 1,
@@ -70,12 +74,31 @@ describe("dailyTarget", () => {
     expect(result.kcal).toBeCloseTo(rer(5) * 1.2, 5);
   });
 
-  it("flags belowSafeFloor when target drops below 70% of RER at current weight", () => {
-    // Heavy current weight with a much lighter goal weight can push the
-    // target below the safe floor computed off current weight.
+  it("puts the safe floor at 70% of RER at target weight", () => {
+    const profile = makeProfile({ target_weight_kg: 4.5 });
+    expect(dailyTarget(8, profile).safeFloorKcal).toBeCloseTo(rer(4.5) * 0.7, 5);
+  });
+
+  it("falls back to current weight for the floor if target_weight_kg is unset", () => {
+    const profile = makeProfile({ target_weight_kg: null, goal: "maintenance" });
+    expect(dailyTarget(6, profile).safeFloorKcal).toBeCloseTo(rer(6) * 0.7, 5);
+  });
+
+  it("doesn't flag the formula's own weight-loss target, however heavy he is now", () => {
+    // 0.8 × RER at target is always above 0.7 × RER at target.
     const profile = makeProfile({ target_weight_kg: 3.0, goal: "weight_loss" });
-    const result = dailyTarget(8, profile);
-    expect(result.belowSafeFloor).toBe(true);
+    expect(dailyTarget(8, profile).belowSafeFloor).toBe(false);
+  });
+
+  it("doesn't flag the vet's 226 kcal at Mac's 14 lb goal", () => {
+    const profile = makeProfile({ target_weight_kg: 6.35, manual_override_kcal: 226 });
+    expect(dailyTarget(7.915, profile).belowSafeFloor).toBe(false);
+  });
+
+  it("flags belowSafeFloor when a manual override drops below the floor", () => {
+    // 0.7 × RER(6.35) ≈ 196 kcal
+    const profile = makeProfile({ target_weight_kg: 6.35, manual_override_kcal: 180 });
+    expect(dailyTarget(7.915, profile).belowSafeFloor).toBe(true);
   });
 
   it("does not flag belowSafeFloor for a reasonable maintenance target", () => {
@@ -385,7 +408,13 @@ describe("weightTrend", () => {
 });
 
 describe("progressFlag", () => {
-  const trend = (rate: number, margin = 0) => ({ rate, margin });
+  const trend = (rate: number, margin = 0) => ({
+    rate,
+    margin,
+    meanKg: 5,
+    fromDate: "2026-01-01",
+    toDate: "2026-01-29",
+  });
 
   it("returns null when there's no trend", () => {
     expect(progressFlag(null, "weight_loss")).toBeNull();
@@ -491,5 +520,100 @@ describe("weightProgress", () => {
 
   it("never flags for non-weight_loss goals", () => {
     expect(weightProgress(MAC_NOV_DEC_2026, "maintenance").flag).toBeNull();
+  });
+});
+
+describe("estimateMaintenance", () => {
+  const steadyIntake = (from: string, days: number, kcal: number): DailyIntake[] =>
+    Array.from({ length: days }, (_, i) => ({
+      date: new Date(Date.parse(from) + i * 864e5).toISOString().slice(0, 10),
+      kcal,
+    }));
+
+  it("returns null without a trend", () => {
+    expect(estimateMaintenance(null, steadyIntake("2026-01-01", 28, 240))).toBeNull();
+  });
+
+  it("is the intake itself when weight holds steady", () => {
+    const trend = weightTrend(seriesLogs(29, () => 5.0))!;
+    const m = estimateMaintenance(trend, steadyIntake("2026-01-01", 28, 240))!;
+    expect(m.kcal).toBeCloseTo(240, 5);
+    expect(m.intakeKcal).toBeCloseTo(240, 5);
+  });
+
+  it("adds the energy of the weight lost: 7,000 kcal per kg", () => {
+    // 10 g/day lost → 70 kcal/day on top of what he ate
+    const trend = weightTrend(seriesLogs(29, (i) => 5.0 - 0.01 * i))!;
+    const m = estimateMaintenance(trend, steadyIntake("2026-01-01", 28, 200))!;
+    expect(m.kcal).toBeCloseTo(270, 5);
+    expect(m.margin).toBeCloseTo(0, 5);
+  });
+
+  it("subtracts it when he's gaining", () => {
+    const trend = weightTrend(seriesLogs(29, (i) => 5.0 + 0.01 * i))!;
+    expect(estimateMaintenance(trend, steadyIntake("2026-01-01", 28, 200))!.kcal).toBeCloseTo(130, 5);
+  });
+
+  it("counts intake from the first weigh-in day to the day before the last", () => {
+    const trend = weightTrend(seriesLogs(29, () => 5.0))!; // Jan 1 – Jan 29
+    const intake = [
+      ...steadyIntake("2025-12-25", 7, 999), // before the window
+      ...steadyIntake("2026-01-01", 28, 240),
+      { date: "2026-01-29", kcal: 999 }, // after the last weigh-in's morning
+    ];
+    expect(estimateMaintenance(trend, intake)!.intakeKcal).toBeCloseTo(240, 5);
+  });
+
+  it("skips unlogged days instead of counting them as zero", () => {
+    const trend = weightTrend(seriesLogs(29, () => 5.0))!;
+    const intake = steadyIntake("2026-01-01", 28, 240).filter((_, i) => i % 5 !== 0);
+    expect(estimateMaintenance(trend, intake)!.intakeKcal).toBeCloseTo(240, 5);
+  });
+
+  it("returns null when fewer than 75% of the window's days are logged", () => {
+    const trend = weightTrend(seriesLogs(29, () => 5.0))!;
+    expect(estimateMaintenance(trend, steadyIntake("2026-01-01", 20, 240))).toBeNull();
+    expect(estimateMaintenance(trend, steadyIntake("2026-01-01", 21, 240))).not.toBeNull();
+  });
+
+  it("puts Mac's maintenance around 265 kcal from his November data", () => {
+    // Logged intake Nov 3–30: 253 kcal/day to Nov 11, then 236.
+    const intake = steadyIntake("2026-11-03", 28, 0).map((d) => ({
+      ...d,
+      kcal: d.date < "2026-11-12" ? 253 : 236,
+    }));
+    const m = estimateMaintenance(weightTrend(MAC_NOV_DEC_2026), intake)!;
+    expect(m.kcal).toBeGreaterThan(255);
+    expect(m.kcal).toBeLessThan(275);
+    expect(m.margin).toBeGreaterThan(5);
+    expect(m.margin).toBeLessThan(20);
+  });
+});
+
+describe("predictedLossRate", () => {
+  const maintenance = { kcal: 265, margin: 13, intakeKcal: 240 };
+
+  it("turns the gap below maintenance into a weekly fraction of body weight", () => {
+    // 41 kcal/day short → 41/7000 kg/day → ×7 / 7.9 kg
+    expect(predictedLossRate(maintenance, 224, 7.9)).toBeCloseTo((41 / 7000) * 7 / 7.9, 10);
+  });
+
+  it("is negative when the target is above maintenance", () => {
+    expect(predictedLossRate(maintenance, 300, 7.9)).toBeLessThan(0);
+  });
+
+  it("puts Mac at ~0.5%/week on 224 kcal, nowhere near too fast", () => {
+    const rate = predictedLossRate(maintenance, 224, 7.9);
+    expect(rate).toBeGreaterThan(0.004);
+    expect(rate).toBeLessThan(0.006);
+    expect(predictedTooFast(rate)).toBe(false);
+  });
+});
+
+describe("predictedTooFast", () => {
+  it("is true only above 2%/week", () => {
+    expect(predictedTooFast(null)).toBe(false);
+    expect(predictedTooFast(0.02)).toBe(false);
+    expect(predictedTooFast(0.021)).toBe(true);
   });
 });

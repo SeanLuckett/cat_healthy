@@ -13,6 +13,7 @@ const churu: Food = { id: 3, name: "Churu", kcal_per_gram: 0.43, category: "trea
 
 const baseStatus: StatusResponse = {
   dailyTargetKcal: 250,
+  safeFloorKcal: 196,
   belowSafeFloor: false,
   remainingKcal: 120,
   feedingsLeftToday: 2,
@@ -22,6 +23,10 @@ const baseStatus: StatusResponse = {
   progressFlag: null,
   smoothedWeightKg: 5.1,
   currentWeightKg: 5.1,
+  maintenanceKcal: null,
+  maintenanceMarginKcal: null,
+  predictedLossRate: null,
+  predictedTooFast: false,
 };
 
 interface MockOptions {
@@ -210,10 +215,34 @@ describe("TodayScreen", () => {
   });
 
   it("warns when today's target is below the safe calorie floor", async () => {
-    mockApi({ status: { belowSafeFloor: true } });
+    mockApi({ status: { belowSafeFloor: true, safeFloorKcal: 196.2 } });
     await renderLoaded();
 
-    expect(screen.getByText("Below safe calorie floor")).toBeInTheDocument();
+    const banner = screen.getByText("Below safe calorie floor").closest(".banner")!;
+    expect(banner).toHaveTextContent("under the 196 kcal floor");
+  });
+
+  it("warns when today's target would likely make him lose too fast", async () => {
+    mockApi({
+      status: {
+        dailyTargetKcal: 120,
+        maintenanceKcal: 265.3,
+        predictedLossRate: 0.022,
+        predictedTooFast: true,
+      },
+    });
+    await renderLoaded();
+
+    const banner = screen.getByText("Target may be too low").closest(".banner")!;
+    expect(banner).toHaveTextContent("At 120 kcal he'd likely lose about 2.2%/week");
+    expect(banner).toHaveTextContent("estimated maintenance is 265 kcal");
+  });
+
+  it("doesn't warn about the target when the prediction is fine", async () => {
+    mockApi({ status: { maintenanceKcal: 265, predictedLossRate: 0.005, predictedTooFast: false } });
+    await renderLoaded();
+
+    expect(screen.queryByText("Target may be too low")).not.toBeInTheDocument();
   });
 
   describe("grams entry", () => {
