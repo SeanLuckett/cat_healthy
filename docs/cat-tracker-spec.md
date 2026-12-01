@@ -37,7 +37,8 @@ cat-tracker/
 │   │   ├── index.ts          # Express app, binds 0.0.0.0
 │   │   ├── db.ts             # better-sqlite3 setup + schema migrations
 │   │   ├── calorie.ts        # rer(), dailyTarget(), remainingBudget(),
-│   │   │                     # gramsForServing(), weeklyLossRate()
+│   │   │                     # gramsForServing(), weightTrend(),
+│   │   │                     # weightProgress()
 │   │   └── routes/
 │   │       ├── foods.ts
 │   │       ├── feedings.ts
@@ -46,10 +47,13 @@ cat-tracker/
 │   └── tsconfig.json
 ├── client/
 │   ├── src/
-│   │   ├── App.tsx
-│   │   ├── theme.ts           # Mantine theme tokens — see "UI library" below
+│   │   ├── App.tsx            # bottom tab bar; current tab in the URL hash
+│   │   ├── styles.css         # all styling, light + dark — see "UI and styling"
+│   │   ├── ui.tsx             # shared components: PageHeader, Banner,
+│   │   │                      # ProgressBanner, useToast, date/rate formatting
 │   │   ├── pages/TodayScreen.tsx
-│   │   └── pages/WeightScreen.tsx
+│   │   ├── pages/WeightScreen.tsx
+│   │   └── pages/FoodsScreen.tsx
 │   ├── vite.config.ts
 │   └── tsconfig.json
 ├── shared/
@@ -59,28 +63,29 @@ cat-tracker/
 └── package.json
 ```
 
-## UI library
+## UI and styling
 
-- **Component library**: Mantine (`@mantine/core` + `@mantine/hooks`). Wrap
-  the app in `<MantineProvider>` in `client/src/App.tsx`; no CSS modules or
-  hand-rolled component CSS beyond layout/spacing.
-- **Theme tokens** (`client/src/theme.ts`, passed to `MantineProvider`):
-  - `primaryColor`: one accent color for buttons/links/active state — a
-    single hue is enough, don't invent a second "brand" color.
-  - Use Mantine's default gray scale for background, borders, and body
-    text — do not define a custom neutral palette.
-  - `progressFlag` banner (Today and Weight screens) uses Mantine's
-    built-in `yellow`/`red` via `<Alert color="...">` — do not invent
-    custom warning colors. Mapping: `too_fast` and `reversing` both
-    render red, `stalled` renders yellow, `null` renders no banner.
-    `too_fast` and `reversing` are opposite problems (losing too
-    fast vs. not losing at all) and share a color, so distinguish
-    them by `Alert` title/icon rather than color:
-    - `too_fast` → title "Losing too fast"
-    - `reversing` → title "Gaining weight"
-    - `stalled` → title "Progress stalled"
-- Use Mantine's components directly: `Button`, `TextInput`, `NumberInput`,
-  `Select`, `Table`, `Alert`, `Card`. Do not build custom form controls.
+- **No component library.** The app is used mostly on a phone, so the
+  screens are hand-built around a bottom tab bar (Today, Weight, Foods).
+  All styling lives in `client/src/styles.css`; small shared pieces
+  (`PageHeader`, `Banner`, `ProgressBanner`, `useToast`) live in
+  `client/src/ui.tsx`. Don't add a component library or CSS modules.
+- **Theme**: CSS custom properties at the top of `styles.css`, with a
+  `prefers-color-scheme: dark` block overriding them — every color comes
+  from a variable, so both themes stay in step. Fonts (Bricolage Grotesque,
+  Figtree, Martian Mono) load from `client/index.html`, which also sets the
+  safe-area viewport and home-screen settings.
+- **Numeric entry** (grams, kg) uses plain inputs with
+  `inputMode="decimal"` so phones open their number keyboard — no
+  on-screen keypad.
+- **`progressFlag` display** uses the `--warn`/`--bad` variables only — do
+  not invent other warning colors. Mapping: `too_fast` and `reversing` are
+  `bad`, `stalled` is `warn`, `null` shows nothing. `too_fast` and
+  `reversing` are opposite problems (losing too fast vs. not losing at all)
+  and share a color, so distinguish them by title:
+  - `too_fast` → "Losing too fast"
+  - `reversing` → "Gaining weight"
+  - `stalled` → "Progress stalled"
 
 ## Data model
 
@@ -90,7 +95,8 @@ CREATE TABLE foods (
   name TEXT NOT NULL,
   kcal_per_gram REAL NOT NULL,
   category TEXT NOT NULL DEFAULT 'wet',  -- 'wet' | 'dry' | 'treat'
-  notes TEXT
+  notes TEXT,
+  archived INTEGER NOT NULL DEFAULT 0    -- hidden from the picker, kept for history
 );
 
 CREATE TABLE weight_log (
@@ -126,8 +132,10 @@ of `cat_profile`. This is deliberately a manual lever, not something the app
 sets automatically in response to `progressFlag` — see the calorie engine
 section below.
 
-`foods` and `cat_profile` are populated directly via `sqlite3 cat.db` for
-MVP — no admin UI. Do not build a food-entry screen yet.
+Foods are added and edited directly via `sqlite3 cat.db`; the Foods screen
+only lists them and archives/unarchives (see UI screens). Archiving rather
+than deleting keeps past feedings' names and calories intact.
+`cat_profile` has no UI at all — `sqlite3` only.
 
 `FEEDING_TIMES` (in `calorie.ts`, default `["07:00", "12:00", "18:00"]`) is a
 server-side TypeScript constant, not a database value and not
@@ -166,7 +174,7 @@ function dailyTarget(
     // Anchored to goal weight, not current weight — an overweight cat's RER
     // is overestimated by using current weight, since the extra mass isn't
     // metabolically active the way lean mass is. The target stays fixed for
-    // the duration of the diet; weigh-ins feed weeklyLossRate() as a safety
+    // the duration of the diet; weigh-ins feed weightProgress() as a safety
     // check, not this formula. See "Weigh-ins and the calorie target" below.
     //
     // Uses WEIGHT_LOSS_TARGET_FACTOR directly against RER at target weight —
@@ -200,7 +208,10 @@ function remainingBudget(
 ): number {
   const consumed = todaysEvents.reduce((sum, e) => {
     const food = foods.find((f) => f.id === e.food_id)!;
-    return sum + e.grams * food.kcal_per_gram;
+    const kcal = e.grams * food.kcal_per_gram;
+    // Leftovers put back in the fridge were logged as served but never
+    // eaten, so they come back off today's total.
+    return e.is_put_back ? sum - kcal : sum + kcal;
   }, 0);
   return dailyTargetKcal - consumed;
 }
@@ -222,61 +233,100 @@ value — it just won't have a computed suggestion. */
 
 const EWMA_SPAN_DAYS = 10;
 const EWMA_ALPHA = 2 / (EWMA_SPAN_DAYS + 1); // same convention as pandas ewm(span=...)
-const TREND_WINDOW_DAYS = 7;
+const SHORT_TREND_DAYS = 14;
+const LONG_TREND_DAYS = 28;
 const MIN_TREND_WEIGHIN_DAYS = 4; // warm-up: no rate until there's enough history
 const MIN_TREND_SPAN_DAYS = 10;
 
 // Time-aware EWMA: the smoothing factor is compounded over the days since the
 // previous weigh-in, so irregular weigh-ins are weighted by elapsed time, not
 // by row. With daily weigh-ins this matches pandas ewm(span=10, adjust=False).
-// Same-day readings are averaged into one point.
+// Same-day readings are averaged into one point. Used for the "Avg weight"
+// readout and the chart — not for the progress flag.
 const weightEwma = (logs: WeightLog[]): EwmaPoint[] => {
   // for each date in order:
   //   alpha = 1 - (1 - EWMA_ALPHA) ** daysSincePrevious
   //   ewma  = prevEwma + alpha * (weight - prevEwma)
 };
 
-// Fraction of body weight lost per week (negative = gaining), measured as the
-// change in the smoothed EWMA over the last 7 days — never between two raw
-// weigh-ins, so one noisy reading can't flip the progress flag.
-const weeklyLossRate = (logs: WeightLog[]): number | null => {
-  const points = weightEwma(logs);
-  if (points.length < MIN_TREND_WEIGHIN_DAYS) return null;
-  if (span(points) < MIN_TREND_SPAN_DAYS) return null;
-  const latest = points.at(-1);
-  // EWMA holds between weigh-ins: use the last point on or before latest - 7d
-  const base = lastPointOnOrBefore(points, latest.date - TREND_WINDOW_DAYS);
-  return (base.ewma - latest.ewma) / base.ewma;
-};
+interface WeightTrend {
+  rate: number; // fraction of body weight lost per week (negative = gaining)
+  margin: number; // half-width of the 90% confidence interval on `rate`
+}
+
+// Least-squares line through the raw weigh-ins (same-day readings averaged)
+// of the last `windowDays`, as a weekly fraction of the window's mean weight,
+// with a 90% interval from the slope's standard error (Student's t). Null
+// until the window holds MIN_TREND_WEIGHIN_DAYS weigh-in days spanning
+// MIN_TREND_SPAN_DAYS.
+const weightTrend = (
+  logs: WeightLog[],
+  windowDays = LONG_TREND_DAYS,
+): WeightTrend | null => { /* ... */ };
 ```
 
-**Safety flag, not auto-correction**: `weeklyLossRate()` feeds a small
-classifier, not just a single threshold check:
+**Why a regression with a range, over two windows**: Mac's day-to-day
+readings scatter ~50 g around the trend, even with daily pre-breakfast
+weigh-ins — more than a whole week's healthy loss (0.5%/week of 8 kg is
+40 g). A rate taken from two points, or from a one-week change in a smoothed
+average, mostly measures that noise. A regression over a longer window plus
+a confidence range lets the flag tell "barely moving" apart from "too noisy
+to say yet". The two windows trade off differently (simulated at 50 g
+scatter, daily weigh-ins):
+
+- **28 days** is the trend shown on screen and the main stall check. A
+  14-day window flagged a steady 0.3%/week loss on only ~1 day in 6, so a
+  whole month of slow loss in Nov 2026 went unflagged; 28 days flags it ~2
+  days in 3, a full stall always, and never flagged a healthy 0.75%/week.
+- **14 days** reacts sooner to a sudden change: "too fast" in ~9 days
+  instead of ~15 (rapid loss is the safety risk), and a full stall after a
+  good stretch in ~12 days instead of ~18.
+
+**Safety flag, not auto-correction**: each trend feeds a small classifier.
+A flag is only raised when the *whole* 90% range is past a threshold — 95%
+confident on that side — so a wide range never raises one:
 
 ```ts
 function progressFlag(
-  rate: number | null,
+  trend: WeightTrend | null,
   goal: CatProfile["goal"],
 ): "too_fast" | "stalled" | "reversing" | null {
-  if (rate == null || goal !== "weight_loss") return null;
-  if (rate > 0.02) return "too_fast"; // losing >2%/week
-  if (rate < 0) return "reversing"; // gaining
-  if (rate < 0.005) return "stalled"; // <0.5%/week — barely moving
+  if (trend == null || goal !== "weight_loss") return null;
+  const low = trend.rate - trend.margin;
+  const high = trend.rate + trend.margin;
+  if (low > 0.02) return "too_fast"; // losing >2%/week
+  if (high < 0) return "reversing"; // gaining
+  if (high < 0.005) return "stalled"; // <0.5%/week — barely moving
   return null;
 }
+
+// Combines the windows: "too_fast" from the 14-day trend first (safety);
+// otherwise any flag from the 28-day trend; otherwise "stalled"/"reversing"
+// from the 14-day trend. Returns the trend behind the flag, or the 28-day
+// trend when there's no flag.
+function weightProgress(
+  logs: WeightLog[],
+  goal: CatProfile["goal"],
+): { trend: WeightTrend | null; flag: ProgressFlag } { /* ... */ }
 ```
 
-`/api/status` includes `progressFlag` alongside `weeklyLossRate`. The UI
-banner (Today and Weight screens) renders for any non-null value —
-`too_fast`/`reversing` in red, `stalled` in yellow. There is no "on track"
-banner; when no flag is set, the Weight screen shows a dimmed one-line trend
-readout instead (or a warm-up note while `weeklyLossRate` is null). Above
-the banner/trend line, the Weight screen always shows the latest EWMA value
-(`smoothedWeightKg`) as "Avg weight" once there's at least one weigh-in. As with the original
-`progressFlag`, the app never auto-adjusts `dailyTarget()` in response;
-any of these three states is a cue for the vet or `manual_override_kcal`,
-not an if-statement. (0.5%/week as the "stalled" cutoff is a starting
-point — worth confirming with the vet, same as the 2% ceiling.)
+`/api/status` and the weight endpoints return `weeklyLossRate` and
+`weeklyLossRateMargin` (the `trend` from `weightProgress`) alongside
+`progressFlag`. The UI banner (Today and Weight screens) renders for any
+non-null flag — `too_fast`/`reversing` in red, `stalled` in yellow. There
+is no "on track" banner; when no flag is set, the Weight screen shows a
+dimmed one-line trend readout with the ± range instead (or a warm-up note
+while `weeklyLossRate` is null). Above the banner/trend line, the Weight
+screen always shows the latest EWMA value (`smoothedWeightKg`) as "Avg
+weight" once there's at least one weigh-in. The app never auto-adjusts
+`dailyTarget()` in response to a flag; any of these three states is a cue
+for the vet or `manual_override_kcal`, not an if-statement. (0.5%/week as
+the "stalled" cutoff is a starting point — worth confirming with the vet,
+same as the 2% ceiling.)
+
+After a change to the calorie target, the 28-day trend takes about two
+weeks before it is mostly weigh-ins from the new diet; until then a
+"stalled" flag mostly describes the old one.
 
 ## Weigh-ins and the calorie target
 
@@ -288,7 +338,7 @@ overestimates his true metabolic need, since excess fat isn't metabolically
 active the way lean mass is — the standard approach is to calculate off the
 goal weight from day one and hold it there.
 
-New weigh-ins still matter — they feed `weeklyLossRate()`, which is a
+New weigh-ins still matter — they feed `weightProgress()`, which is a
 monitoring signal, not a formula input. If the observed rate drifts too far
 from what the fixed target implies (either too fast or stalled out), that's
 a cue for a human to reassess — via a vet visit or by setting
@@ -314,8 +364,10 @@ Single machine, single local clock — no timezone handling needed beyond this.
 ## Input validation
 
 `POST /api/feedings` and `POST /api/weight` reject non-positive `grams`
-/ `weight_kg` and a `food_id` that doesn't exist in `foods`, returning a
-400 with a short error message. Nothing fancier needed for MVP — just
+/ `weight_kg`, a `food_id` that doesn't exist in `foods`, and a feeding
+marked both treat and put-back, returning a 400 with a short error message.
+`PATCH /api/foods/:id` requires a boolean `archived` (400) and an existing
+food (404). Nothing fancier needed for MVP — just
 enough that a mistyped value doesn't silently corrupt a day's log.
 
 ## Multi-caregiver behavior
@@ -330,71 +382,90 @@ phones without double-feeding him.
 
 | Method | Path                            | Purpose                                                                        |
 | ------ | ------------------------------- | ------------------------------------------------------------------------------ |
-| GET    | `/api/foods`                    | List all foods                                                                 |
-| GET    | `/api/status`                   | Today's target, remaining budget, feedings left, `weeklyLossRate`, `progressFlag`, `smoothedWeightKg` |
-| POST   | `/api/feedings`                 | Log a feeding event (food or treat); returns updated `/api/status`             |
+| GET    | `/api/foods`                    | List all foods, archived included                                              |
+| PATCH  | `/api/foods/:id`                | Set `archived` (`{ "archived": true }`); returns the updated food list         |
+| GET    | `/api/status`                   | Today's target, `belowSafeFloor`, remaining budget, feedings left, suggested grams per food, `weeklyLossRate`, `weeklyLossRateMargin`, `progressFlag`, `smoothedWeightKg`, `currentWeightKg` |
+| POST   | `/api/feedings`                 | Log a feeding event (food, treat or put-back); returns updated `/api/status` plus the new row's `feedingId` (for Undo) |
 | GET    | `/api/feedings?date=YYYY-MM-DD` | List feeding events for a date (defaults to today)                             |
+| DELETE | `/api/feedings/:id`             | Delete a feeding event (Undo, or a mis-logged entry); returns updated `/api/status` |
 | GET    | `/api/weight`                   | List weight log entries, most recent first                                     |
-| POST   | `/api/weight`                   | Log a new weight entry; returns updated `weeklyLossRate`, `progressFlag`, `smoothedWeightKg` |
+| GET    | `/api/weight/smoothed`          | The EWMA curve (`{ date, ewma }`, oldest first) for the Weight chart           |
+| POST   | `/api/weight`                   | Log a new weight entry; returns updated `weeklyLossRate`, `weeklyLossRateMargin`, `progressFlag`, `smoothedWeightKg` |
+| DELETE | `/api/weight/:id`               | Delete a mis-logged weight entry; returns the same progress fields as `POST`   |
 | GET    | `/api/profile`                  | Get the (single) cat profile row                                               |
-| DELETE | `/api/feedings/:id`             | Delete a mis-logged feeding event; returns updated `/api/status`               |
-| DELETE | `/api/weight/:id`               | Delete a mis-logged weight entry; returns updated `weeklyLossRate`             |
 
-No `PUT`/`DELETE` on `foods` or `profile` for MVP — edit via `sqlite3`
-directly, these change rarely. `feedings` and `weight_log` get `DELETE`
-(above) since hand-typed grams/weights are the likely source of typos, and
+No create/edit for `foods` and nothing that writes `profile` — edit those
+via `sqlite3` directly, they change rarely. `feedings` and `weight_log` get
+`DELETE` since hand-typed grams/weights are the likely source of typos, and
 losing an evening's log to a fat-fingered entry isn't acceptable. No `PUT`
-on either — delete and re-log is simpler than partial-edit UI for MVP.
+on either — delete and re-log is simpler than partial-edit UI.
 
 ## UI screens
 
-**Today screen** (primary/default view):
+A bottom tab bar switches between three screens. The current tab is kept in
+the URL hash (`#today`, `#weight`, `#foods`) so a reload or home-screen
+shortcut lands on the same screen; Today is the default.
 
-- Remaining calorie budget for the day, and how many feedings are left.
-- If `progressFlag` is set, a visible banner with the current rate.
-- Food dropdown (from `/api/foods`) → shows "Next serving" grams (remaining
-  budget split across feedings left; tapping it fills the grams input) and
-  "Rest of today" grams (the whole remaining budget in that food).
-- "Log feeding" input: enter grams put in the bowl → posts to
-  `/api/feedings`, recalculates and re-displays remaining budget/feedings
-  immediately. Top-ups are just more entries. A kcal preview under the
-  input shows what the entry is worth and what it leaves for today.
-- Separate "log a treat" affordance: same food-picker + grams flow, posts
-  with `is_treat: true`.
-- "Put back in fridge" affordance: grams of leftovers returned to the
-  fridge, posts with `is_put_back: true`. Gives those kcal back to today's
-  budget and doesn't count as a feeding. Shown as negative grams in the
-  history table.
+**Today screen**:
+
+- Banners: `progressFlag` (with the current rate), "Below safe calorie
+  floor" when `belowSafeFloor`, and errors.
+- Budget card: a ring showing today's budget used, with the entry being
+  typed previewed on it, plus daily target, eaten so far, meals left and
+  next serving.
+- Logger: an entry-type toggle (Meal / Treat / Put back), a chip per
+  unarchived food, and a grams input. Quick picks fill the input: "Next
+  serving" (remaining budget split across feedings left; meals only) and
+  "Rest of today" (the whole remaining budget in that food; not for
+  put-backs). Picking a treat-category food switches to Treat, and vice
+  versa. Top-ups are just more entries.
+  - Meal posts to `/api/feedings`; Treat posts with `is_treat: true`;
+    Put back posts with `is_put_back: true`, which gives those kcal back to
+    today's budget and doesn't count as a feeding.
+  - After logging, a toast offers Undo for a few seconds (deletes the new
+    row via `feedingId`).
+- "Logged today" list of the day's entries, with Treat / Put back pills;
+  put-backs show as negative grams.
 
 **Weight screen**:
 
-- Simple list of weight log entries (date, weight, notes) — no charting.
-- Form to add a new entry.
-- Same `progressFlag` banner if applicable.
+- Progress card: smoothed weight (EWMA) in kg and lb with the last
+  weigh-in, the trend chip (the `progressFlag` title and rate when flagged,
+  otherwise "losing/gaining x%/week (±y)", or a warm-up note), and a
+  start → target bar showing how far along he is.
+- Chart of the last 8 weeks: raw weigh-ins as points, the smoothed curve
+  (`/api/weight/smoothed`) as a line.
+- Add weigh-in form: kg input (shows lb and the difference from the
+  smoothed weight as you type), date (defaults to today), optional note.
+- Recent list: the last 7 weigh-ins with the change from the one before.
+
+**Foods screen**:
+
+- A card per food: name, category, kcal/g and kcal per 10 g, notes, and an
+  Archive/Unarchive button (`PATCH /api/foods/:id`). Archived foods drop
+  out of the Today picker but stay listed here, and past entries keep
+  showing their names.
 
 ## Explicitly out of scope for MVP
 
-- Food-entry UI (direct DB inserts only)
+- Adding or editing foods in the UI (direct DB inserts only; the Foods
+  screen only archives)
 - Kibble-specific portioning (cup/bag conversions)
-- Leftover-food tracking (`grams_fed` is treated as `grams_eaten` — revisit
-  only if Mac's feeding regimen changes from portion-controlled wet food)
+- Tracking food left in the bowl and thrown away — what's served counts as
+  eaten unless it's logged as a put-back (returned to the fridge)
 - Multi-cat or multi-user support
 - Authentication
-- Charts/trendlines
 - Notifications/reminders
 - Auto-adjusting calorie targets based on the loss-rate flag
 
 ## Suggested build order for Claude Code
 
 1. Scaffold the monorepo (npm workspaces, `shared/types.ts`, tsconfig for
-   both packages). For `client/`, base the PostCSS config and Mantine
-   provider setup on `mantinedev/vite-min-template` rather than configuring
-   from scratch — fold it into `client/` as a workspace member, don't treat
-   it as the repo root.
+   both packages).
 2. `server/src/db.ts`: schema creation, seed script for `cat_profile` (one
    row) and a couple of sample `foods` rows for local testing.
 3. `server/src/calorie.ts` with unit tests for `rer`, `dailyTarget`,
-   `remainingBudget`, `gramsForServing`, `feedingsLeft`, `weeklyLossRate` — these are pure
+   `remainingBudget`, `gramsForServing`, `feedingsLeft`, `weightTrend`, `weightProgress` — these are pure
    functions and the easiest place to catch math errors before they reach
    the UI.
 4. API routes, wired to the calorie engine.
