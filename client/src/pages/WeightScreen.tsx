@@ -68,7 +68,7 @@ const TrendChip = ({ progress }: { progress: Progress }) => {
       </div>
       {weeklyLossRateMargin != null && (
         <div className="trend-note">
-          The ± is the likely range over the last 14 days. It narrows as daily weigh-ins add up.
+          The ± is the likely range over the last 4 weeks. It narrows as daily weigh-ins add up.
         </div>
       )}
     </div>

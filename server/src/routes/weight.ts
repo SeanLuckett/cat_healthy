@@ -1,8 +1,7 @@
 import { Router } from "express";
 import { db } from "../db.js";
 import {
-  weightTrend,
-  progressFlag,
+  weightProgress,
   smoothedWeight,
   weightEwma,
 } from "../calorie.js";
@@ -12,11 +11,11 @@ export const weightRouter = Router();
 
 const progressSummary = () => {
   const logs = getAllWeightLogs();
-  const trend = weightTrend(logs);
+  const { trend, flag } = weightProgress(logs, getProfile().goal);
   return {
     weeklyLossRate: trend?.rate ?? null,
     weeklyLossRateMargin: trend?.margin ?? null,
-    progressFlag: progressFlag(trend, getProfile().goal),
+    progressFlag: flag,
     smoothedWeightKg: smoothedWeight(logs),
   };
 };

@@ -113,13 +113,22 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const EWMA_SPAN_DAYS = 10;
 const EWMA_ALPHA = 2 / (EWMA_SPAN_DAYS + 1); // same convention as pandas ewm(span=...)
 
-// The trend is a least-squares line through the raw weigh-ins of the last
-// TREND_WINDOW_DAYS. A cat's day-to-day readings scatter ~30 g around the
-// trend, which is about the size of a whole week's healthy loss, so a single
-// week can't tell "stalled" from "on track". Simulated with daily weigh-ins,
-// 14 days flags a full stall in ~9 days; 21 days was ~3 days slower, and 10
-// days barely faster but with noticeably more false "stalled" alarms.
-const TREND_WINDOW_DAYS = 14;
+// The trend is a least-squares line through the raw weigh-ins of a recent
+// window. Mac's day-to-day readings scatter ~50 g around the trend (even with
+// daily pre-breakfast weigh-ins), which is more than a whole week's healthy
+// loss, so the window has to be long to say anything about a slow rate.
+//
+// Two windows, because the flags want different things (simulated at 50 g
+// scatter with daily weigh-ins):
+// - LONG (28 days) is the trend shown on screen and the main stall check. A
+//   14-day window flagged a steady 0.3%/week loss on only ~1 day in 6, so a
+//   month of slow loss went unflagged; 28 days flags it ~2 days in 3, a full
+//   stall always, and never flagged a healthy 0.75%/week.
+// - SHORT (14 days) still reacts sooner to a sudden change: "too fast" in ~9
+//   days instead of ~15, which matters because rapid loss is the safety risk,
+//   and a full stall after a good stretch in ~12 days instead of ~18.
+const SHORT_TREND_DAYS = 14;
+const LONG_TREND_DAYS = 28;
 // Warm-up: hold off on a rate (and therefore any banner) until the window
 // holds enough weigh-ins, spread over enough days, to fit a line to.
 const MIN_TREND_WEIGHIN_DAYS = 4;
@@ -203,15 +212,18 @@ export interface WeightTrend {
 }
 
 // Weekly loss rate with a 90% confidence interval, from a linear regression
-// over the last TREND_WINDOW_DAYS of weigh-ins (same-day readings averaged).
-// The margin lets the progress flag tell "barely moving" apart from "too
-// noisy to say yet".
-export const weightTrend = (logs: WeightLog[]): WeightTrend | null => {
+// over the last `windowDays` of weigh-ins (same-day readings averaged). The
+// margin lets the progress flag tell "barely moving" apart from "too noisy to
+// say yet".
+export const weightTrend = (
+  logs: WeightLog[],
+  windowDays: number = LONG_TREND_DAYS,
+): WeightTrend | null => {
   const days = dailyMeans(logs);
   if (days.length === 0) return null;
 
   const latest = days[days.length - 1].date;
-  const windowStart = shiftDate(latest, -TREND_WINDOW_DAYS);
+  const windowStart = shiftDate(latest, -windowDays);
   const inWindow = days.filter((d) => d.date >= windowStart);
   if (inWindow.length < MIN_TREND_WEIGHIN_DAYS) return null;
   if (daysBetweenDates(inWindow[0].date, latest) < MIN_TREND_SPAN_DAYS) {
@@ -256,4 +268,31 @@ export const progressFlag = (
   if (high < 0) return "reversing"; // gaining
   if (high < 0.005) return "stalled"; // <0.5%/week — barely moving
   return null;
+};
+
+export interface WeightProgress {
+  // The trend to show: the one behind the flag, else the long-window trend.
+  trend: WeightTrend | null;
+  flag: ProgressFlag;
+}
+
+// Combines the two windows (see LONG_TREND_DAYS). "Too fast" is checked on
+// the short window first since it's the safety flag; otherwise the long
+// window decides, and the short window can still raise "stalled" or
+// "reversing" on a sudden change the long one hasn't caught up with — so
+// nothing that flagged under the old 14-day-only rule goes unflagged now.
+export const weightProgress = (
+  logs: WeightLog[],
+  goal: CatProfile["goal"],
+): WeightProgress => {
+  const long = weightTrend(logs, LONG_TREND_DAYS);
+  const short = weightTrend(logs, SHORT_TREND_DAYS);
+  if (progressFlag(short, goal) === "too_fast") {
+    return { trend: short, flag: "too_fast" };
+  }
+  const longFlag = progressFlag(long, goal);
+  if (longFlag) return { trend: long, flag: longFlag };
+  const shortFlag = progressFlag(short, goal);
+  if (shortFlag) return { trend: short, flag: shortFlag };
+  return { trend: long, flag: null };
 };

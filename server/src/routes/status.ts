@@ -5,8 +5,7 @@ import {
   remainingBudget,
   gramsForServing,
   feedingsLeft,
-  weightTrend,
-  progressFlag,
+  weightProgress,
   smoothedWeight,
 } from "../calorie.js";
 import type {
@@ -109,7 +108,7 @@ export const computeStatus = (): StatusResponse => {
   }
 
   const allWeightLogs = getAllWeightLogs();
-  const trend = weightTrend(allWeightLogs);
+  const { trend, flag } = weightProgress(allWeightLogs, profile.goal);
 
   return {
     dailyTargetKcal,
@@ -119,7 +118,7 @@ export const computeStatus = (): StatusResponse => {
     suggestedGramsPerFood,
     weeklyLossRate: trend?.rate ?? null,
     weeklyLossRateMargin: trend?.margin ?? null,
-    progressFlag: progressFlag(trend, profile.goal),
+    progressFlag: flag,
     smoothedWeightKg: smoothedWeight(allWeightLogs),
     currentWeightKg,
   };

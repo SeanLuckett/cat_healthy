@@ -6,6 +6,7 @@ import {
   gramsForServing,
   feedingsLeft,
   weightTrend,
+  weightProgress,
   weightEwma,
   smoothedWeight,
   progressFlag,
@@ -195,6 +196,16 @@ const dailyLogs = (days: number, start: number, perDay: number): WeightLog[] =>
     ]),
   );
 
+// Daily weigh-ins from Jan 1, weight given by day index; unlike dailyLogs,
+// runs past the end of January.
+const seriesLogs = (days: number, weightOnDay: (i: number) => number): WeightLog[] =>
+  makeLogs(
+    Array.from({ length: days }, (_, i): [string, number] => [
+      new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10),
+      weightOnDay(i),
+    ]),
+  );
+
 describe("weightEwma", () => {
   const alpha = 2 / 11; // span=10
 
@@ -328,27 +339,20 @@ describe("weightTrend", () => {
 
   it("recovers a steady loss rate exactly, with no margin", () => {
     // 0.005 kg/day = 0.035 kg/week, as a fraction of the window's mean weight
-    const logs = dailyLogs(30, 5.0, 0.005);
-    const window = logs.slice(-15); // last 14 days inclusive of both ends
+    const logs = dailyLogs(31, 5.0, 0.005);
+    const window = logs.slice(-29); // default window: last 28 days inclusive of both ends
     const mean = window.reduce((s, l) => s + l.weight_kg, 0) / window.length;
     const trend = weightTrend(logs)!;
     expect(trend.rate).toBeCloseTo(0.035 / mean, 10);
     expect(trend.margin).toBeCloseTo(0, 10);
   });
 
-  it("only uses the last 14 days", () => {
-    // Fast loss for 20 days, then flat for 22: the old loss is out of window.
-    const logs = makeLogs([
-      ...Array.from({ length: 20 }, (_, i): [string, number] => [
-        `2026-01-${String(i + 1).padStart(2, "0")}`,
-        5.0 - 0.02 * i,
-      ]),
-      ...Array.from({ length: 22 }, (_, i): [string, number] => [
-        `2026-02-${String(i + 1).padStart(2, "0")}`,
-        4.5,
-      ]),
-    ]);
-    expect(weightTrend(logs)!.rate).toBeCloseTo(0, 10);
+  it.each([14, 28])("only uses the last %i days", (windowDays) => {
+    // Loss for 31 days, then flat for windowDays + 1: the loss is out of window.
+    const logs = seriesLogs(31 + windowDays + 1, (i) => 5.0 - 0.02 * Math.min(i, 31));
+    expect(weightTrend(logs, windowDays)!.rate).toBeCloseTo(0, 10);
+    // One more day back and the window catches the end of the loss.
+    expect(weightTrend(logs, windowDays + 1)!.rate).toBeGreaterThan(0);
   });
 
   it("averages multiple readings on the same date", () => {
@@ -373,7 +377,7 @@ describe("weightTrend", () => {
   });
 
   it("finds Mac's last two weeks slow but with a range reaching past 0.5%", () => {
-    const trend = weightTrend(MAC_OCT_NOV_2026)!;
+    const trend = weightTrend(MAC_OCT_NOV_2026, 14)!;
     expect(trend.rate).toBeGreaterThan(0);
     expect(trend.rate).toBeLessThan(0.005);
     expect(trend.rate + trend.margin).toBeGreaterThan(0.005);
@@ -417,5 +421,75 @@ describe("progressFlag", () => {
 
   it("doesn't flag Mac's Oct–Nov data as stalled", () => {
     expect(progressFlag(weightTrend(MAC_OCT_NOV_2026), "weight_loss")).toBeNull();
+  });
+});
+
+// Mac's daily pre-breakfast weigh-ins through Dec 1 2026, on 236 kcal/day
+// from Nov 12: ~0.3%/week. The ~50 g scatter kept the 14-day range reaching
+// past 0.5% the whole time, so the 14-day-only rule never flagged it.
+const MAC_NOV_DEC_2026 = makeLogs([
+  ...MAC_OCT_NOV_2026.map((l): [string, number] => [l.date, l.weight_kg]),
+  ["2026-11-12", 7.965],
+  ["2026-11-13", 7.935],
+  ["2026-11-14", 7.955],
+  ["2026-11-15", 8.06],
+  ["2026-11-16", 8.045],
+  ["2026-11-17", 7.99],
+  ["2026-11-18", 7.885],
+  ["2026-11-19", 7.92],
+  ["2026-11-20", 7.955],
+  ["2026-11-21", 7.965],
+  ["2026-11-22", 7.975],
+  ["2026-11-23", 7.915],
+  ["2026-11-24", 7.835],
+  ["2026-11-25", 7.94],
+  ["2026-11-26", 7.845],
+  ["2026-11-27", 7.975],
+  ["2026-11-28", 7.945],
+  ["2026-11-29", 7.915],
+  ["2026-11-30", 7.91],
+  ["2026-12-01", 7.915],
+]);
+
+describe("weightProgress", () => {
+  it("flags Mac's slow November as stalled from the 28-day window", () => {
+    expect(progressFlag(weightTrend(MAC_NOV_DEC_2026, 14), "weight_loss")).toBeNull();
+    const { trend, flag } = weightProgress(MAC_NOV_DEC_2026, "weight_loss");
+    expect(flag).toBe("stalled");
+    expect(trend).toEqual(weightTrend(MAC_NOV_DEC_2026, 28));
+  });
+
+  it("still doesn't flag Mac's Oct–Nov data", () => {
+    expect(weightProgress(MAC_OCT_NOV_2026, "weight_loss").flag).toBeNull();
+  });
+
+  it("doesn't flag a noisy but healthy 1%/week loss", () => {
+    // 5 kg cat losing 50 g/week, readings ±50 g alternating
+    const logs = seriesLogs(31, (i) => 5.0 - (0.05 / 7) * i + (i % 2 === 0 ? 0.05 : -0.05));
+    const { trend, flag } = weightProgress(logs, "weight_loss");
+    expect(flag).toBeNull();
+    expect(trend).toEqual(weightTrend(logs, 28));
+  });
+
+  it("flags too_fast from the 14-day window before the 28-day one sees it", () => {
+    // Flat for 18 days, then losing 4%/week for 14.
+    const logs = seriesLogs(32, (i) => 5.0 * (1 - (0.04 / 7) * Math.max(i - 17, 0)));
+    expect(progressFlag(weightTrend(logs, 28), "weight_loss")).not.toBe("too_fast");
+    const { trend, flag } = weightProgress(logs, "weight_loss");
+    expect(flag).toBe("too_fast");
+    expect(trend).toEqual(weightTrend(logs, 14));
+  });
+
+  it("flags a sudden full stall from the 14-day window", () => {
+    // Losing 1%/week for 30 days, then flat for 15.
+    const logs = seriesLogs(45, (i) => 5.0 * (1 - (0.01 / 7) * Math.min(i, 29)));
+    expect(progressFlag(weightTrend(logs, 28), "weight_loss")).toBeNull();
+    const { trend, flag } = weightProgress(logs, "weight_loss");
+    expect(flag).toBe("stalled");
+    expect(trend).toEqual(weightTrend(logs, 14));
+  });
+
+  it("never flags for non-weight_loss goals", () => {
+    expect(weightProgress(MAC_NOV_DEC_2026, "maintenance").flag).toBeNull();
   });
 });
